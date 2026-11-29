@@ -67,7 +67,9 @@ python tools/serve.py
 - 模型下載失敗時可以按「開啟相機」重試；照片模式會先把照片縮小到長邊 1024 像素再辨識，避免佔用大量記憶體。
 - 「手動選擇」清單可以搜尋；清單裡沒有的，搜尋結果會提供「上網查怎麼挑」。勾「只看現在當季」只顯示這個月盛產的品項（依 `season` 文字判斷，例如「11–3 月」「全年（冬季最甜）」），當季的品項名稱旁也會標「當季」。
 - 🔊 語音：用手機瀏覽器內建的語音朗讀（不用付費），唸出品項、外觀判斷與挑選重點；生鮮唸「買之前檢查」清單。
-- 📅 讀包裝日期（生鮮品項的檢查清單下方）：用 Tesseract.js 在手機上辨識框框裡的英數字（第一次使用下載約 7MB），找出 2026.11.30、115/11/30（民國年）、20261130 這類日期，以最晚的日期當有效期限，顯示「還有幾天／已過期」。只認數字、不認中文，所以分不出哪個是製造日期；數字也可能讀錯，會提醒再用眼睛確認。
+- 📅 讀包裝日期（生鮮品項的檢查清單下方）：用 Tesseract.js 在手機上辨識框框裡的繁體中文與英數字，找出 2026.11.30、115/11/30（民國年）、2026年11月30日、20261130 這類日期。同一行或上一行有「有效日期／保存期限／到期」就標成有效期限，「製造／包裝日期」標成製造日期；沒有這些字時以最晚的日期當有效期限。數字可能讀錯，會提醒再用眼睛確認。
+  - 讀日期的檔案約 9MB（核心 3.9MB、中文 1.7MB、英文 3MB）。辨識模型載入後會請 `sw.js` 趁有網路時預存，第一次在沒網路的地方按也能用；手機開了省流量模式就不預存。
+- 💰 批發價：用農業部開放資料（[農產品交易行情](https://data.moa.gov.tw/)、漁產品交易行情，免費、不需金鑰，手機直接連線）顯示最近一個交易日的全台批發均價（依交易量加權，元／公斤），以及跟前幾天比貴或便宜多少（差 5% 以上才顯示）。品名對照在 `fruits.js` 的 `PRICE_RULES`：約 120 種蔬果與 13 種魚貨有對應；肉、蛋、豆製品沒有批發資料。不是產季、近期沒有交易的顯示「近期沒有批發交易」；沒網路就不顯示。零售價通常比批發價高。
 - 外觀判斷：辨識出品項後，從畫面推測「新鮮／可能有碰傷／腐爛」（葉菜是「新鮮／萎黃／腐爛」），會變色的 7 種（香蕉、芒果、木瓜、大番茄、小番茄、草莓、鳳梨）另外判斷「還沒熟／剛好／熟過頭」。用 `tools/eval-quality.mjs` 以維基共享資源上標示狀態的照片實測並校準：
   - 腐爛另外用「爛了沒」影像分類器判斷（`tools/rot-detector.mjs`：約 470 張腐爛、發霉蔬果照片對比一萬張新鮮照片訓練）。只換文字描述沒有改善（同樣約 5% 誤報時腐爛抓到 28/65 vs 29/65），改用影像分類器後，在沒看過的測試照片上，新鮮誤報 3% 時能抓到 86/146 張腐爛（59%）。
   - 文字判斷與影像分類器合計：新鮮照片被誤判成碰傷／腐爛約 4.7%；品項標示的腐爛測試照片抓到 11/19（58%，原本只用文字約 45%）；熟度在有顯示時約 70% 正確。
@@ -86,6 +88,6 @@ python tools/serve.py
 - 本專案的程式碼以 [MIT License](LICENSE) 授權。
 - `vendor/transformers-*.min.js`：[Transformers.js](https://github.com/huggingface/transformers.js)，Apache License 2.0。
 - `vendor/ort-*/`：[ONNX Runtime Web](https://github.com/microsoft/onnxruntime)，MIT License。
-- `vendor/tesseract-*/`：[Tesseract.js](https://github.com/naptha/tesseract.js) 與 tesseract.js-core，Apache License 2.0；`eng.traineddata.gz` 來自 [tessdata](https://github.com/tesseract-ocr/tessdata)（經 `@tesseract.js-data/eng` 套件），Apache License 2.0。
+- `vendor/tesseract-*/`：[Tesseract.js](https://github.com/naptha/tesseract.js) 與 tesseract.js-core，Apache License 2.0；`eng.traineddata.gz`、`chi_tra.traineddata.gz` 來自 [tessdata](https://github.com/tesseract-ocr/tessdata)（經 `@tesseract.js-data/eng`、`@tesseract.js-data/chi_tra` 套件），Apache License 2.0。
 - 模型：[MobileCLIP](https://github.com/apple/ml-mobileclip)（Apple）的 ONNX 版本，執行時從 Hugging Face 的 [Xenova/mobileclip_s0](https://huggingface.co/Xenova/mobileclip_s0)、[Xenova/mobileclip_s1](https://huggingface.co/Xenova/mobileclip_s1) 下載，本 repo 不包含模型檔。**注意：MobileCLIP 的權重採用 [Apple Machine Learning Research Model License](https://github.com/apple/ml-mobileclip/blob/main/LICENSE_MODELS)，只允許非商業的研究用途，並排除用於產品或服務。** `embeddings*.json`、`refs*.bin` 是用這個模型算出的資料，同樣適用這些條款。
 - 參考樣本與訓練用照片來自 [維基共享資源](https://commons.wikimedia.org/)，各照片依其原本的授權（多為 CC BY／CC BY-SA 或公有領域）。本 repo 只包含由照片算出的影像特徵（`refs*.bin`），不包含照片本身；照片清單可用 `tools/collect-photos.mjs` 重新產生（`tools/photos/index.json`，含每張照片在維基共享資源的檔名）。

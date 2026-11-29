@@ -108,6 +108,28 @@ check('西元年 2026.11.30', ds('EXP 2026.11.30') === '2026-11-30', ds('EXP 202
 check('民國年 115/12/02 與兩位數年 26-11-25', ds('115/12/02 26-11-25') === '2026-11-25,2026-12-2', ds('115/12/02 26-11-25'));
 check('連寫 20261205、忽略不合理的日期與條碼', ds('20261205 4712345678901 2026.13.40 1234') === '2026-12-5', ds('20261205 4712345678901 2026.13.40 1234'));
 
+// ---- 2f. 日期標籤：有效期限／製造日期 ----
+const labelSrc = app.match(/^const (EXP_RE|MFG_RE) = .*;$/gm).join('\n');
+const labelDates = new Function(`${labelSrc}\n${grab('findDates')}\n${grab('labelDates')}\nreturn labelDates;`)();
+const ld = (t) => labelDates(t, today).map((d) => `${d.kind ?? '?'}:${d.date.getMonth() + 1}/${d.date.getDate()}`).join(',');
+check('同一行的標籤', ld('製造日期 2026.11.26\n有效日期 2026.11.29') === 'mfg:11/26,exp:11/29', ld('製造日期 2026.11.26\n有效日期 2026.11.29'));
+check('標籤在上一行、年月日寫法', ld('保存期限：\n2026年12月3日') === 'exp:12/3', ld('保存期限：\n2026年12月3日'));
+check('辨識結果字間有空格也認得', ld('有 效 日 期 : 115.12.01') === 'exp:12/1', ld('有 效 日 期 : 115.12.01'));
+check('沒有標籤時不亂標', ld('115.12.01 115.12.05') === '?:12/1,?:12/5', ld('115.12.01 115.12.05'));
+
+// ---- 2g. 批發價：最近一個交易日的加權均價，以及與前幾天比較 ----
+const summarizePrice = new Function(`${grab('summarizePrice')}\nreturn summarizePrice;`)();
+const rows = [
+  { date: '115.11.27', name: '香蕉', price: 40, volume: 100 }, { date: '115.11.28', name: '香蕉', price: 50, volume: 300 },
+  { date: '115.11.28', name: '香蕉-芭蕉紅芭蕉', price: 30, volume: 100 }, { date: '115.11.28', name: '休市', price: 0, volume: 0 },
+  { date: '115.11.28', name: '香蕉皮', price: 999, volume: 5 }, { date: '115.11.29', name: '香蕉', price: 0, volume: 0 },
+];
+const sp = summarizePrice(rows, ['farm', '香蕉']);
+check('批發價：最近交易日加權平均、排除休市與別的品名', sp.date === '115.11.28' && sp.price === 45 && sp.prev === 40, JSON.stringify(sp));
+check('批發價：沒有符合的資料', summarizePrice(rows, ['farm', '荔枝']) === null);
+const { PRICE_RULES } = await import(new URL('../fruits.js', import.meta.url));
+check('批發價對照表的品項都存在、規則可以編譯', Object.entries(PRICE_RULES).every(([id, [set, q, re]]) => fruitById[id] && ['farm', 'fish'].includes(set) && new RegExp(re ?? `^${q}`)));
+
 // ---- 3. Service worker：路由與離線 ----
 const sw = await readFile(root + 'sw.js', 'utf8');
 const store = new Map(); // key: url（忽略 query）
@@ -117,6 +139,7 @@ const res = (body) => ({ ok: true, body, clone() { return res(body); } });
 const cache = {
   match: async (req) => store.get(keyOf(req)),
   put: async (req, r) => { store.set(keyOf(req), r); },
+  add: async (u) => { store.set('https://x.test/app/' + u, res('pre:' + u)); },
   addAll: async (list) => list.forEach((u) => store.set('https://x.test/app/' + (u === './' ? '' : u), res('pre:' + u))),
 };
 const handlers = {};
@@ -145,6 +168,8 @@ check('離線時網頁本體用預存的版本', (await get('index.html')) === '
 check('離線時輕量模型資料可用', (await get('embeddings.json?x=1')) === 'pre:embeddings.json');
 online = true;
 check('有網路時網頁本體抓最新版', (await get('app.js')) === 'net:https://x.test/app/app.js');
+await new Promise((r) => handlers.message({ data: 'prefetch-ocr', waitUntil: (p) => p.then(r) }));
+check('收到 prefetch-ocr 後預存讀日期的檔案', ['chi_tra.traineddata.gz', 'tesseract-core-simd-lstm.wasm.js'].every((f) => store.has(`https://x.test/app/vendor/tesseract-7.0.0/${f}`)));
 check('tools/ 不經過快取', (await get('tools/photos/a.jpg')) === '(未攔截)');
 
 console.log(`\n${ok} 項通過，${fail} 項失敗`);

@@ -4,7 +4,7 @@ import {
   CLIPVisionModelWithProjection,
   RawImage,
 } from './vendor/transformers-4.3.1.min.js';
-import { FRUITS, VEGETABLES, PROTEINS, GROUPS, TIP_LABELS, QUALITY } from './fruits.js';
+import { FRUITS, VEGETABLES, PROTEINS, GROUPS, TIP_LABELS, QUALITY, PRICE_RULES } from './fruits.js';
 
 // 程式庫與 ONNX Runtime 放在這個網站裡（vendor/，見 tools/vendor.mjs），不依賴 jsDelivr；
 // wasm 的快取交給 sw.js，避免同一個檔案在瀏覽器裡存兩份。
@@ -65,7 +65,7 @@ const els = {
   loadBar: $('loadBar'), sheet: $('sheet'), handle: $('sheetHandle'),
   emoji: $('fruitEmoji'), name: $('fruitName'), meta: $('fruitMeta'),
   chips: $('candidates'), tips: $('tips'), pauseBtn: $('pauseBtn'), quality: $('quality'),
-  listBtn: $('listBtn'), dialog: $('listDialog'), grid: $('fruitGrid'), speakBtn: $('speakBtn'),
+  listBtn: $('listBtn'), dialog: $('listDialog'), grid: $('fruitGrid'), speakBtn: $('speakBtn'), price: $('price'),
 };
 const fruitById = Object.fromEntries([...FRUITS, ...VEGETABLES, ...PROTEINS].map((f) => [f.id, f]));
 const groupSize = (g) => PROTEINS.filter((f) => f.group === g).length;
@@ -229,6 +229,7 @@ function loadModel() {
     vision = await loadVision(modelId, progress_callback);
     els.loadBar.hidden = true;
     setStatus(readyLabel());
+    prefetchOcr();
   })().catch((err) => {
     // 下載失敗（多半是網路不穩）：清掉，讓下次可以重試
     modelPromise = null;
@@ -565,6 +566,7 @@ function hideQuality() {
 
 function showChoice(a, b) {
   hideQuality();
+  els.price.hidden = true;
   els.speakBtn.hidden = true;
   const key = [a, b].sort().join('|');
   if (tipsFor === key) return;
@@ -597,6 +599,7 @@ function choiceButton(id) {
 // 生鮮大類（例如「魚」）：列出這類的所有品項，最可能的排前面
 function showGroup(group, members) {
   hideQuality();
+  els.price.hidden = true;
   els.speakBtn.hidden = true;
   const key = `group:${group}`;
   if (tipsFor === key) return;
@@ -610,6 +613,86 @@ function showGroup(group, members) {
   els.tips.replaceChildren(wrap);
 }
 
+// ---------- 批發價（農業部開放資料，免費、不需金鑰；手機直接連線，沒網路就不顯示） ----------
+const PRICE_API = {
+  farm: 'https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx',
+  fish: 'https://data.moa.gov.tw/Service/OpenData/FromM/AquaticTransData.aspx',
+};
+const PRICE_KEY = 'fp-price:';
+const priceCache = new Map(); // 同一天內的查詢結果
+const rocDate = (d, sep) => [d.getFullYear() - 1911, String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join(sep);
+const daysAgo = (n) => new Date(Date.now() - n * 86400000);
+
+// 把交易資料整理成「最近一個交易日的全台均價（依交易量加權）」與「之前幾天的均價」。rows：[{ date, name, price, volume }]
+function summarizePrice(rows, rule) {
+  const [, q, re] = rule;
+  const rx = new RegExp(re ?? `^${q}(-|$)`);
+  const byDate = new Map();
+  for (const r of rows) {
+    if (!r.name || !rx.test(r.name) || !(r.volume > 0) || !(r.price > 0)) continue;
+    const d = byDate.get(r.date) ?? { sum: 0, vol: 0 };
+    d.sum += r.price * r.volume;
+    d.vol += r.volume;
+    byDate.set(r.date, d);
+  }
+  const dates = [...byDate.keys()].sort();
+  if (!dates.length) return null;
+  const last = dates[dates.length - 1], cur = byDate.get(last);
+  const before = dates.slice(0, -1).map((d) => byDate.get(d)).reduce((a, d) => ({ sum: a.sum + d.sum, vol: a.vol + d.vol }), { sum: 0, vol: 0 });
+  return { date: last, price: cur.sum / cur.vol, prev: before.vol ? before.sum / before.vol : null };
+}
+
+async function fetchPriceRows(rule) {
+  const [set, q] = rule;
+  const today = rocDate(new Date(), '.');
+  const key = `${set}:${q}`;
+  if (priceCache.has(key)) return priceCache.get(key);
+  try {
+    const saved = JSON.parse(localStorage.getItem(PRICE_KEY + key));
+    if (saved?.day === today) { priceCache.set(key, saved.rows); return saved.rows; }
+  } catch {}
+  let rows;
+  if (set === 'farm') {
+    // 依品名查詢（部分比對），近 10 天
+    const url = `${PRICE_API.farm}?Crop=${encodeURIComponent(q)}&StartDate=${rocDate(daysAgo(10), '.')}&EndDate=${today}`;
+    const data = await fetch(url, { signal: AbortSignal.timeout(10000) }).then((r) => r.json());
+    rows = data.map((r) => ({ date: r['交易日期'], name: r['作物名稱'], price: r['平均價'], volume: r['交易量'] }));
+  } else {
+    // 漁產品不能依品名查詢，只抓近 4 天全部（約數百 KB），再自己篩選
+    const url = `${PRICE_API.fish}?StartDate=${rocDate(daysAgo(4), '')}&EndDate=${rocDate(new Date(), '')}`;
+    const data = await fetch(url, { signal: AbortSignal.timeout(15000) }).then((r) => r.json());
+    rows = data.map((r) => ({ date: r['交易日期'], name: r['魚貨名稱'], price: +r['平均價'], volume: +r['交易量'] }));
+  }
+  priceCache.set(key, rows);
+  // 漁產品整包太大，不存 localStorage
+  if (set === 'farm') try { localStorage.setItem(PRICE_KEY + key, JSON.stringify({ day: today, rows })); } catch {}
+  return rows;
+}
+
+async function showPrice(id) {
+  els.price.hidden = true;
+  const rule = PRICE_RULES[id];
+  if (!rule) return;
+  try {
+    const s = summarizePrice(await fetchPriceRows(rule), rule);
+    if (tipsFor !== id) return; // 查詢期間已換成別的品項
+    els.price.replaceChildren();
+    if (!s) {
+      els.price.textContent = '💰 近期沒有批發交易（可能不是產季）';
+    } else {
+      const md = s.date.replace(/^(\d{3})\.?(\d{2})\.?(\d{2})$/, (_, y, m, d) => `${+m}/${+d}`);
+      const change = s.prev ? Math.round((s.price / s.prev - 1) * 100) : 0;
+      const trend = !s.prev || Math.abs(change) < 5 ? '' : `・比前幾天${change > 0 ? '貴' : '便宜'} ${Math.abs(change)}%`;
+      const b = Object.assign(document.createElement('b'), { textContent: `NT$${Math.round(s.price)}／公斤` });
+      const note = Object.assign(document.createElement('small'), { textContent: '　批發價，零售通常較高' });
+      els.price.append(`💰 批發均價 `, b, `（${md}，全台市場）${trend}`, note);
+    }
+    els.price.hidden = false;
+  } catch (err) {
+    console.warn('批發價查詢失敗', err); // 沒網路或資料來源暫停：不顯示就好
+  }
+}
+
 function showFruit(id, metaHtml) {
   const f = fruitById[id];
   els.emoji.textContent = f.emoji;
@@ -619,6 +702,7 @@ function showFruit(id, metaHtml) {
   if (tipsFor === id) return;
   tipsFor = id;
   stopSpeaking();
+  showPrice(id);
   els.tips.replaceChildren(
     ...(f.checklist ? [checklist(f)] : []),
     ...Object.entries(TIP_LABELS)
@@ -664,7 +748,12 @@ function checklist(f) {
   return group;
 }
 
-// ---------- 讀包裝日期（Tesseract.js 文字辨識，只認英數字；第一次使用才下載約 7MB） ----------
+// ---------- 讀包裝日期（Tesseract.js 文字辨識：繁體中文＋英數字，約 9MB） ----------
+// 模型載入後趁有網路時先請 sw.js 預存這些檔案，在市場沒網路時第一次按也能用（省流量模式不預存）
+function prefetchOcr() {
+  if (navigator.connection?.saveData) return;
+  navigator.serviceWorker?.ready.then((reg) => reg.active?.postMessage('prefetch-ocr')).catch(() => {});
+}
 const TESS_DIR = new URL('vendor/tesseract-7.0.0/', location.href).href;
 let ocrWorker = null;
 function loadScript(src) {
@@ -676,10 +765,12 @@ function loadScript(src) {
 async function getOcr() {
   ocrWorker ??= (async () => {
     if (!window.Tesseract) await loadScript(`${TESS_DIR}tesseract.min.js`);
-    const worker = await Tesseract.createWorker('eng', 1, {
-      workerPath: `${TESS_DIR}worker.min.js`, corePath: `${TESS_DIR}tesseract-core-simd-lstm.wasm.js`, langPath: TESS_DIR.replace(/\/$/, ''),
+    // workerBlobURL: false：worker 直接從網址載入，它下載的檔案才會經過 sw.js（離線時從快取拿）
+    const worker = await Tesseract.createWorker(['chi_tra', 'eng'], 1, {
+      workerPath: `${TESS_DIR}worker.min.js`, corePath: `${TESS_DIR}tesseract-core-simd-lstm.wasm.js`,
+      langPath: TESS_DIR.replace(/\/$/, ''), workerBlobURL: false,
     });
-    await worker.setParameters({ tessedit_char_whitelist: '0123456789./-: ' });
+    // 不限定字元：實測限定字元集反而會把其他字讀成亂碼
     return worker;
   })().catch((err) => { ocrWorker = null; throw err; });
   return ocrWorker;
@@ -712,14 +803,36 @@ function findDates(text, today = new Date()) {
   for (const m of text.matchAll(/(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)/g)) add(m[1], m[2], m[3]);
   return [...found.values()].sort((a, b) => a - b);
 }
+// 日期旁邊的字：分辨有效期限與製造日期
+const EXP_RE = /有效|保存期限|到期|賞味|期限|EXP|BB/i;
+const MFG_RE = /製造|生產|包裝|出廠|MFG|PKD/i;
+function labelDates(text, today = new Date()) {
+  const out = [];
+  let pending = null; // 上一行只有「有效日期：」沒有日期時，套用到下一行
+  for (const line of text.split(/\n+/)) {
+    const flat = line.replace(/(\d+)\s*年\s*(\d+)\s*月\s*(\d+)\s*日?/g, '$1.$2.$3');
+    const dates = findDates(flat, today);
+    const plain = line.replace(/\s+/g, ''); // 中文辨識結果字和字之間常有空格（「有 效 日 期」）
+    const kind = EXP_RE.test(plain) ? 'exp' : MFG_RE.test(plain) ? 'mfg' : null;
+    if (!dates.length) { pending = kind; continue; }
+    // 同一行有兩個日期、標籤卻只有一個時分不出來，就不標
+    for (const date of dates) out.push({ date, kind: dates.length === 1 ? kind ?? pending : null });
+    pending = null;
+  }
+  const seen = new Map();
+  for (const d of out) if (!seen.has(+d.date) || d.kind) seen.set(+d.date, d);
+  return [...seen.values()].sort((a, b) => a.date - b.date);
+}
+
 async function readDate(out, btn) {
   const img = dateImage();
   if (!img) return;
   btn.disabled = true;
-  out.textContent = ocrWorker ? '讀取中…' : '讀取中…（第一次使用要下載約 7MB）';
+  out.textContent = '讀取中…';
   try {
     const { data } = await (await getOcr()).recognize(img);
-    const dates = findDates(data.text);
+    const found = labelDates(data.text);
+    const dates = found.map((d) => d.date);
     if (!dates.length) {
       out.textContent = '沒讀到日期。把日期移到框框中間、靠近一點並對焦清楚，再試一次。';
       return;
@@ -728,12 +841,16 @@ async function readDate(out, btn) {
     const fmt = (d) => `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
     const days = (d) => Math.round((d - today) / 86400000);
     const rel = (n) => (n > 0 ? `還有 ${n} 天` : n === 0 ? '就是今天' : `已過 ${-n} 天`);
-    const last = dates[dates.length - 1], n = days(last);
+    // 有標「有效日期」就用它；沒有的話，最晚的日期通常是有效期限
+    const exps = found.filter((d) => d.kind === 'exp');
+    const pool = exps.length ? exps : found;
+    const n = days(pool[pool.length - 1].date);
     const verdict = n < 0 ? '🚫 已經過期，不要買' : n <= 1 ? '⚠️ 快到期了，要買就今天煮' : '👍 日期還沒到';
+    const label = { exp: '有效期限 ', mfg: '製造日期 ' };
     out.textContent = [
       verdict,
-      `讀到：${dates.map((d) => `${fmt(d)}（${rel(days(d))}）`).join('、')}`,
-      dates.length > 1 && '最晚的日期通常是有效期限，較早的是製造或包裝日期。',
+      `讀到：${found.map((d) => `${label[d.kind] ?? ''}${fmt(d.date)}（${rel(days(d.date))}）`).join('、')}`,
+      !exps.length && dates.length > 1 && '沒看到「有效日期」字樣，以最晚的日期當有效期限。',
       '數字可能讀錯，請再用眼睛確認一次。',
     ].filter(Boolean).join('\n');
   } catch (err) {
@@ -782,6 +899,7 @@ els.speakBtn.onclick = () => {
 
 function showSearching(live) {
   tipsFor = null;
+  els.price.hidden = true;
   els.speakBtn.hidden = true;
   stopSpeaking();
   hideQuality();

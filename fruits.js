@@ -1769,3 +1769,43 @@ export const QUALITY = {
     ],
   },
 };
+
+// ---------- 批發價（農業部開放資料：農產品、漁產品交易行情）----------
+// [資料集, 查詢關鍵字, 品名規則（正規表示式，省略時＝關鍵字本身或「關鍵字-品種」）]
+// 肉、蛋、豆製品沒有對應的批發資料。
+export const PRICE_RULES = {
+  mango: ['farm', '芒果', '^芒果(-其他)?$'], guava: ['farm', '番石榴'], wax_apple: ['farm', '蓮霧'], sugar_apple: ['farm', '釋迦'],
+  dragon_fruit: ['farm', '紅龍果'], papaya: ['farm', '木瓜', '^木瓜(?!-青木瓜)'], banana: ['farm', '香蕉'], pineapple: ['farm', '鳳梨', '^鳳梨(?!-鳳梨花)'],
+  watermelon: ['farm', '西瓜'], lychee: ['farm', '荔枝'], longan: ['farm', '龍眼', '^龍眼(?!-龍眼乾|-龍眼肉)'], grape: ['farm', '葡萄', '^葡萄(-|$)'],
+  strawberry: ['farm', '草莓'], apple: ['farm', '蘋果'], citrus: ['farm', '甜橙', '^甜橙(?!-進口)'], pomelo: ['farm', '柚子'],
+  persimmon: ['farm', '柿子', '^柿子(?!-柿餅)'], starfruit: ['farm', '楊桃'], passion_fruit: ['farm', '百香果'], kiwi: ['farm', '奇異果'],
+  avocado: ['farm', '酪梨'], jujube: ['farm', '棗子'], pear: ['farm', '梨', '^梨(?!-西洋梨)'], melon: ['farm', '洋香瓜'],
+  cherry_tomato: ['farm', '小番茄'], peach: ['farm', '桃子'], plum: ['farm', '李'], cherry: ['farm', '櫻桃'],
+  lemon: ['farm', '雜柑', '^雜柑-.*檸檬'], mangosteen: ['farm', '山竹'], loquat: ['farm', '枇杷'], blueberry: ['farm', '藍莓'],
+  durian: ['farm', '榴槤'], coconut: ['farm', '椰子'], rambutan: ['farm', '紅毛丹'], mulberry: ['farm', '桑椹'],
+  fig: ['farm', '無花果'], pomegranate: ['farm', '石榴', '^石榴'], grapefruit: ['farm', '葡萄柚'], roselle: ['farm', '洛神'],
+  sugarcane: ['farm', '甘蔗'], kumquat: ['farm', '雜柑', '^雜柑-金棗'], oriental_melon: ['farm', '甜瓜', '^甜瓜-美濃'],
+  european_pear: ['farm', '梨', '^梨-西洋梨'], chestnut: ['farm', '栗子'], peanut: ['farm', '落花生', '^落花生-生'],
+  cabbage: ['farm', '甘藍', '^甘藍(?!-紫色|-進口 紫色|-甘藍芽|-甘藍心)'], napa_cabbage: ['farm', '包心白', '^包心白(?!菜)'],
+  broccoli: ['farm', '花椰菜', '^花椰菜-青梗'], cauliflower: ['farm', '花椰菜', '^花椰菜-白梗'], eggplant: ['farm', '茄子'],
+  cucumber: ['farm', '胡瓜'], bitter_melon: ['farm', '苦瓜'], luffa: ['farm', '絲瓜'], pumpkin: ['farm', '南瓜'],
+  corn: ['farm', '玉米', '^玉米(?!-玉米筍|-進口 玉米筍)'], bell_pepper: ['farm', '甜椒'], sweet_potato: ['farm', '甘薯', '^甘薯(?!葉)'],
+  potato: ['farm', '馬鈴薯'], carrot: ['farm', '胡蘿蔔'], daikon: ['farm', '蘿蔔', '^蘿蔔(?!-甜菜根|-櫻桃|乾)'], onion: ['farm', '洋蔥'],
+  bamboo_shoot: ['farm', '竹筍'], okra: ['farm', '黃秋葵'], ginger: ['farm', '薑', '^薑(?!-薑黃)'], tomato: ['farm', '番茄', '^番茄'],
+  lotus_root: ['farm', '蓮藕', '^蓮藕(?!-蓮子)'], taro: ['farm', '芋', '^芋(?!-芋莖)'], chinese_yam: ['farm', '薯蕷', '^薯蕷(?!-樹薯)'],
+  burdock: ['farm', '牛蒡'], king_oyster: ['farm', '杏鮑菇'], shiitake: ['farm', '濕香菇'], enoki: ['farm', '金絲菇'],
+  asparagus: ['farm', '蘆筍', '^蘆筍(?!-蘆筍花)'], green_beans: ['farm', '敏豆'], edamame: ['farm', '毛豆'], garlic: ['farm', '大蒜'],
+  chili: ['farm', '辣椒'], water_bamboo: ['farm', '茭白筍'], winter_melon: ['farm', '冬瓜'], chayote: ['farm', '隼人瓜', '^隼人瓜$'],
+  celery: ['farm', '芹菜'], green_onion: ['farm', '青蔥', '^青蔥(?!-紅蔥頭)'], button_mushroom: ['farm', '洋菇'], wood_ear: ['farm', '濕木耳'],
+  water_caltrop: ['farm', '菱角'], bean_sprouts: ['farm', '芽菜類', '^芽菜類-綠豆芽'], baby_corn: ['farm', '玉米', '^玉米-(進口 )?玉米筍'],
+  snow_peas: ['farm', '豌豆', '^豌豆(?!-豌豆苗)'], beetroot: ['farm', '蘿蔔', '^蘿蔔-甜菜根'], red_cabbage: ['farm', '甘藍', '^甘藍-(進口 )?紫色'],
+  bok_choy: ['farm', '青江白菜'], lettuce: ['farm', '萵苣菜'], water_spinach: ['farm', '蕹菜'], basil: ['farm', '九層塔'],
+  cilantro: ['farm', '芫荽'], kohlrabi: ['farm', '球莖甘藍'], radish: ['farm', '蘿蔔', '^蘿蔔-櫻桃'], oyster_mushroom: ['farm', '秀珍菇'],
+  shimeji: ['farm', '鴻喜菇'], yardlong_bean: ['farm', '菜豆'], lima_bean: ['farm', '萊豆'], shallot: ['farm', '青蔥', '^青蔥-紅蔥頭'],
+  bird_nest_fern: ['farm', '蕨菜', '^蕨菜-山蘇'], fiddlehead: ['farm', '蕨菜', '^蕨菜-過貓'], chayote_shoots: ['farm', '隼人瓜', '^隼人瓜-瓜苗'],
+  daylily: ['farm', '金針', '^金針'], red_amaranth: ['farm', '莧菜', '^莧菜-紅莧菜'], sweet_potato_leaves: ['farm', '甘薯葉'],
+  bottle_gourd: ['farm', '扁蒲'], crown_daisy: ['farm', '茼蒿'],
+  tilapia: ['fish', '', '^吳郭魚$'], milkfish: ['fish', '', '^虱目魚$'], mackerel: ['fish', '', '^鯖魚'], saury: ['fish', '', '^秋刀'],
+  pomfret: ['fish', '', '^銀鯧'], white_shrimp: ['fish', '', '^白蝦'], grass_shrimp: ['fish', '', '^草蝦養'], clam: ['fish', '', '^文蛤'],
+  oyster: ['fish', '', '^牡蠣'], squid: ['fish', '', '^透抽'], cuttlefish: ['fish', '', '^花枝'], salmon: ['fish', '', '^鮭魚片'], crab: ['fish', '', '^紅蟳'],
+};

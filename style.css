@@ -227,3 +227,8 @@ dialog .btn { width: 100%; margin-top: 12px; }
 .date-btn:disabled { opacity: .6; }
 .date-out { white-space: pre-line; font-size: 14px; line-height: 1.6; margin-top: 6px; }
 .date-out:empty { display: none; }
+
+/* 批發價 */
+.price { margin-top: 8px; font-size: 14px; color: var(--muted); line-height: 1.5; }
+.price b { color: var(--text); }
+.price small { font-size: 12px; }
