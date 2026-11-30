@@ -50,6 +50,8 @@
       </div>
       <div id="quality" class="quality" role="status" hidden></div>
       <div id="price" class="price" hidden></div>
+      <button id="aiBtn" class="btn small ai-btn" type="button" hidden>🤖 問 AI（傳目前畫面給 Gemini 判斷）</button>
+      <div id="aiOut" class="ai-out" role="status" hidden></div>
       <div id="candidates" class="chips"></div>
       <div id="tips" class="tips"></div>
       <div class="actions">
@@ -74,8 +76,26 @@
           <a id="searchWeb" class="btn primary" target="_blank" rel="noopener">上網查怎麼挑</a>
         </div>
         <button class="btn ghost" value="close">關閉</button>
+        <button class="btn ghost reset" type="button" id="aiSetupBtn">🤖 設定 AI 金鑰（Google AI Studio，免費）</button>
         <button class="btn ghost reset" type="button" id="exportBtn">匯出教過的畫面（幫忙改進辨識）</button>
         <button class="btn ghost reset" value="reset">清除教過的畫面</button>
+      </form>
+    </dialog>
+    <dialog id="aiDialog">
+      <form method="dialog">
+        <h3>🤖 設定 AI 金鑰</h3>
+        <p class="hint">設定後，畫面上會多一個「問 AI」按鈕，按下才會把當下畫面傳給 Google Gemini 判斷（讀標籤、分辨魚種與肉的部位、描述外觀狀況）。平常的即時辨識仍在手機上進行、不會上傳。</p>
+        <ol class="hint ai-steps">
+          <li>用 Google 帳號登入 <b>aistudio.google.com/apikey</b>（<a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">開啟</a>）</li>
+          <li>按「Create API key」建立金鑰並複製</li>
+          <li>貼到下面，按「儲存」</li>
+        </ol>
+        <input id="aiKeyInput" class="search" type="password" autocomplete="off" spellcheck="false" placeholder="貼上 API 金鑰">
+        <p id="aiKeyMsg" class="hint" role="status"></p>
+        <p class="hint">金鑰只存在這支手機的瀏覽器，只會送到 Google。免費方案有每分鐘、每天的次數上限；依 Google 條款，免費方案傳送的內容可能被用來改進他們的產品。</p>
+        <button class="btn primary" type="button" id="aiSaveBtn">儲存</button>
+        <button class="btn ghost" value="close">關閉</button>
+        <button class="btn ghost reset" type="button" id="aiClearBtn">刪除這支手機上的金鑰</button>
       </form>
     </dialog>
   </main>

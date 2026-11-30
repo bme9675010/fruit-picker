@@ -130,6 +130,20 @@ check('批發價：沒有符合的資料', summarizePrice(rows, ['farm', '荔枝
 const { PRICE_RULES } = await import(new URL('../fruits.js', import.meta.url));
 check('批發價對照表的品項都存在、規則可以編譯', Object.entries(PRICE_RULES).every(([id, [set, q, re]]) => fruitById[id] && ['farm', 'fish'].includes(set) && new RegExp(re ?? `^${q}`)));
 
+// ---- 2h. 問 AI：挑模型、解析回應、品名對應 ----
+const pickAiModel = new Function(`${grab('pickAiModel')}\nreturn pickAiModel;`)();
+const gm = (n) => ({ name: `models/${n}`, supportedGenerationMethods: ['generateContent'] });
+check('自動挑最新的 Flash 模型（不挑 lite、pro、預覽版）', pickAiModel([gm('gemini-2.0-flash'), gm('gemini-2.5-flash'), gm('gemini-2.5-flash-lite'), gm('gemini-2.5-pro'), gm('gemini-3.0-flash-preview-09'), { name: 'models/embedding-001', supportedGenerationMethods: ['embedContent'] }]) === 'gemini-2.5-flash');
+check('沒有可用模型時回傳 null', pickAiModel([]) === null);
+const parseAiResponse = new Function(`${grab('parseAiResponse')}\nreturn parseAiResponse;`)();
+const pr = parseAiResponse({ candidates: [{ content: { parts: [{ text: JSON.stringify({ item: '香蕉', confidence: '高', verdict: 'good', condition: '黃色帶少許斑點', label: '', tips: ['挑果柄青綠的'] }) }] } }] });
+check('解析 AI 回應', pr.item === '香蕉' && pr.verdict === 'good' && pr.tips.length === 1);
+let threw = ''; try { parseAiResponse({ candidates: [{ content: { parts: [{ text: '不是 JSON' }] } }] }); } catch (e) { threw = e.message; }
+check('AI 回應格式錯誤時給看得懂的訊息', /格式/.test(threw), threw);
+const matchItem = new Function('fruitById', `${grab('matchItem')}\nreturn matchItem;`)(fruitById);
+const mi = ['香蕉', '台灣鯛', '吳郭魚', '豬五花肉片', '不確定', '紅心芭樂', '草蝦'].map(matchItem).join();
+check('AI 品名對應到清單', mi === 'banana,tilapia,tilapia,pork_belly,,guava,grass_shrimp', mi);
+
 // ---- 3. Service worker：路由與離線 ----
 const sw = await readFile(root + 'sw.js', 'utf8');
 const store = new Map(); // key: url（忽略 query）

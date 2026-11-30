@@ -232,3 +232,19 @@ dialog .btn { width: 100%; margin-top: 12px; }
 .price { margin-top: 8px; font-size: 14px; color: var(--muted); line-height: 1.5; }
 .price b { color: var(--text); }
 .price small { font-size: 12px; }
+
+/* 問 AI */
+.ai-btn { width: 100%; flex: none; margin-top: 10px; }
+.ai-btn:disabled { opacity: .6; }
+.ai-out { position: relative; margin-top: 10px; padding: 10px 12px; border-radius: 12px; border: 1px solid rgba(140,170,255,.45); background: rgba(140,170,255,.08); font-size: 14px; line-height: 1.55; }
+.ai-out b { display: block; font-size: 15px; padding-right: 28px; }
+.ai-out p { margin: 6px 0 0; }
+.ai-out ul { margin: 6px 0 0; padding-left: 20px; }
+.ai-out small { display: block; margin-top: 8px; color: var(--muted); font-size: 12px; }
+.ai-out .chip { margin-top: 8px; }
+.ai-out.good { border-color: rgba(122,211,138,.5); }
+.ai-out.warn { border-color: rgba(255,181,71,.55); }
+.ai-out.bad { border-color: rgba(255,143,107,.65); }
+.ai-close { position: absolute; top: 6px; right: 6px; width: 30px; height: 30px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 15px; cursor: pointer; }
+.ai-steps { padding-left: 20px; }
+.ai-steps a { color: var(--accent); }
