@@ -88,14 +88,18 @@ const data = {
 console.log(`照片：正樣本 train ${data.train.length} / val ${data.val.length} / test ${data.test.length}，`
   + `負樣本 ${neg.length}，丟棄（不相干）${dropped}`);
 
-// 使用者從 App 匯出的「教過的畫面」（tools/taught/*.json）：只加進訓練集，不影響驗證／測試
-const taughtDir = new URL('./taught/', import.meta.url);
+// 使用者從 App 匯出的「教過的畫面」（tools/taught/*.json）：依內容雜湊固定分成訓練 70%／測試 30%。
+// 測試的部分用來判斷「在使用者實拍的畫面上有沒有變準」（--auto 時的發布條件）。
+// TAUGHT_DIR：測試用，改讀別的資料夾
+const taughtDir = process.env.TAUGHT_DIR ? new URL(`file:///${process.env.TAUGHT_DIR.replace(/\\/g, '/').replace(/\/?$/, '/')}`) : new URL('./taught/', import.meta.url);
 const decodeVec = (entry) => {
   const [scale, b64] = entry.split(':');
   const bytes = Buffer.from(b64, 'base64');
   return Float32Array.from(new Int8Array(bytes.buffer, bytes.byteOffset, bytes.length), (x) => x * Number(scale));
 };
 let taught = 0;
+data.taughtTest = [];
+const seenTaught = new Set(); // 同一個畫面可能出現在好幾份備份裡，只算一次
 for (const name of (await readdir(taughtDir).catch(() => [])).filter((n) => n.endsWith('.json'))) {
   const file = JSON.parse(await readFile(new URL(name, taughtDir), 'utf8'));
   if (file.app !== 'fruit-picker') continue;
@@ -106,10 +110,17 @@ for (const name of (await readdir(taughtDir).catch(() => [])).filter((n) => n.en
     const id = MERGED[rawId] ?? rawId;
     const y = ids.indexOf(id);
     if (y < 0) continue;
-    for (const entry of list) { data.train.push({ id, y, v: decodeVec(entry), vc: null, title: `taught:${name}`, split: 'train' }); taught++; }
+    for (const entry of list) {
+      if (seenTaught.has(entry)) continue;
+      seenTaught.add(entry);
+      const sample = { id, y, v: decodeVec(entry), vc: null, title: `taught:${name}` };
+      if (splitOf(entry) === 'test') data.taughtTest.push({ ...sample, split: 'test' });
+      else data.train.push({ ...sample, split: 'train' });
+      taught++;
+    }
   }
 }
-if (taught) console.log(`使用者教過的畫面：${taught} 個（已加進訓練集）`);
+if (taught) console.log(`使用者教過的畫面：${taught} 個（訓練 ${taught - data.taughtTest.length}、測試 ${data.taughtTest.length}）`);
 
 // ---------- 評估：原圖、中央裁切，以及兩者特徵平均（多角度）都算 ----------
 const normalize = (v) => { const n = Math.hypot(...v); return v.map((x) => x / n); };
@@ -257,6 +268,18 @@ const newR = both(finalScore, oldTest, oldNeg);
 console.log(`  新版本      ${fmt(newR)}`);
 if (current) console.log(`  線上版本    ${fmtMulti(current, oldTest, oldNeg)}`);
 console.log(`  新版本      ${fmtMulti(finalScore, oldTest, oldNeg)}`);
+// 使用者實拍（教過的畫面中保留當測試的部分）
+const pick = (score, v) => score.ids[argmax(score(v).map((x, i) => (score.bg[i] ? -Infinity : x)))];
+const taughtAcc = (score) => {
+  const set = data.taughtTest.filter((s) => score.ids.includes(s.id));
+  return { ok: set.filter((s) => pick(score, s.v) === s.id).length, n: set.length };
+};
+const curT = current && taughtAcc(current), newT = taughtAcc(finalScore);
+if (data.taughtTest.length) {
+  console.log(`[測試・使用者實拍 ${data.taughtTest.length} 個畫面]`);
+  if (curT) console.log(`  線上版本    ${curT.ok}/${curT.n}`);
+  console.log(`  新版本      ${newT.ok}/${newT.n}`);
+}
 if (newTest.length) {
   console.log(`[測試・新增品項 ${newTest.length} 張]`);
   console.log(`  只用文字    ${fmt(both(textScore, newTest, []))}`);
@@ -264,7 +287,6 @@ if (newTest.length) {
 }
 
 // 各類別（測試集原圖，文字 → 線上 → 新）
-const pick = (score, v) => score.ids[argmax(score(v).map((x, i) => (score.bg[i] ? -Infinity : x)))];
 const perClass = {};
 const stolen = {}; // 原有品項：線上版本認對、新版本卻被認成「新增品項」的照片數
 for (const s of data.test) {
@@ -304,9 +326,24 @@ for (const [margin, min2] of [[0.2, 0.15], [0.3, 0.1]]) {
 }
 
 // --force：不跟線上版本比較就寫入（用於輕量備援模型，它只要跟主模型的品項一致即可）
-if (WRITE) {
-  if (curR && newR.top1 <= curR.top1 && !process.argv.includes('--force')) {
-    console.log('\n原有品項的測試準確度沒有比線上版本好，不寫入。');
+// --auto（每週自動重新訓練用）：有教過的畫面，且「使用者實拍」沒變差、網路照片測試集最多只降 0.5%，才寫入。
+// 最後印出 RESULT: written / skipped，給排程讀。
+const AUTO = process.argv.includes('--auto');
+const DRY = process.argv.includes('--dry'); // 只判斷、不寫入檔案（試跑用）
+let skip = null;
+if (AUTO) {
+  if (!taught) skip = '沒有教過的畫面';
+  else if (curR && newR.top1 < curR.top1 - 0.005) skip = `網路照片測試集變差（${pct(curR.top1)} → ${pct(newR.top1)}）`;
+  else if (curT && newT.ok < curT.ok) skip = `使用者實拍變差（${curT.ok} → ${newT.ok}/${newT.n}）`;
+} else if (curR && newR.top1 <= curR.top1 && !process.argv.includes('--force')) {
+  skip = '原有品項的測試準確度沒有比線上版本好';
+}
+if (WRITE || AUTO) {
+  if (skip) {
+    console.log(`\n${skip}，不寫入。`);
+    if (AUTO) console.log(`RESULT: skipped ${skip}`);
+  } else if (DRY) {
+    console.log(`RESULT: written（試跑，未寫入）網路照片 ${curR ? pct(curR.top1) : '-'} → ${pct(newR.top1)}；使用者實拍 ${curT ? curT.ok : '-'} → ${newT.ok}/${newT.n}`);
   } else {
     const classes = ids.map((id, c) => ({ id, embedding: Array.from(W[c], (x) => +x.toFixed(5)) }));
     const out = { model: text.model, method: best.name, classes };
@@ -322,5 +359,6 @@ if (WRITE) {
     }
     await writeFile(new URL(`../embeddings${SFX}.json`, import.meta.url), JSON.stringify(out));
     console.log(`\n已寫入 ../embeddings${SFX}.json${qrefs.length ? ` 與 ../refs${SFX}.bin（${qrefs.length} 個參考樣本）` : ''}（${best.name}）`);
+    if (AUTO) console.log(`RESULT: written 網路照片 ${curR ? pct(curR.top1) : '-'} → ${pct(newR.top1)}；使用者實拍 ${curT ? curT.ok : '-'} → ${newT.ok}/${newT.n}`);
   }
 }

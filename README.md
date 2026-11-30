@@ -43,6 +43,8 @@ python tools/serve.py
    npm test                                                          # 邏輯測試（搜尋、壓縮、離線快取、外觀判斷、大類／二選一、產季、日期解析）
    ```
 
+   **每週自動重新訓練**：手機「💾 備份」匯出的檔案放進 Google Drive 的「挑食材備份」資料夾，這台電腦上的 Claude 排程（每週一中午，`fruit-picker-weekly-retrain`）會下載新檔案、用 `node auto-retrain.mjs --import` 匯入（自動拿掉 AI 金鑰與購物紀錄），再執行 `node auto-retrain.mjs` 重新訓練兩個模型。教過的畫面依內容固定分出 30% 當「使用者實拍」測試題；只有實拍沒變差、網路照片測試集最多降 0.5% 時才寫入模型、跑測試，通過就提交並推送。`--dry` 只判斷不寫入。
+
    使用者從 App「備份」匯出的檔案（`fruit-picker-backup-*.json`，舊版為 `fruit-picker-taught-*.json`）放進 `tools/taught/`，`train.mjs` 會自動把同一個模型的教過畫面加進訓練集。
 
    `train.mjs` 會印出每個新品項在測試集的準確度，以及它從原有品項「搶走」了幾張原本認對的照片。準確度太低（約 55% 以下）的建議從 `fruits.js` 拿掉；跟現有品項挑法相近又常互搶的（例如紫洋蔥和洋蔥），可以在 `tools/photo-rules.mjs` 的 `MERGED` 合併。
