@@ -248,3 +248,22 @@ dialog .btn { width: 100%; margin-top: 12px; }
 .ai-close { position: absolute; top: 6px; right: 6px; width: 30px; height: 30px; border: 0; border-radius: 50%; background: transparent; color: var(--muted); font-size: 15px; cursor: pointer; }
 .ai-steps { padding-left: 20px; }
 .ai-steps a { color: var(--accent); }
+
+/* 問 AI：認不出來時的提示、追問、記住畫面 */
+.ai-btn.hint { border-color: var(--accent); color: var(--accent); animation: ai-pulse 2s ease-in-out infinite; }
+@keyframes ai-pulse { 50% { box-shadow: 0 0 0 4px rgba(255,181,71,.18); } }
+@media (prefers-reduced-motion: reduce) { .ai-btn.hint { animation: none; } }
+.ai-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.ai-actions .chip { margin-top: 0; }
+.ai-thread .ai-q { color: var(--accent); }
+.ai-thread .ai-a { white-space: pre-line; }
+.ai-ask { display: flex; gap: 8px; margin-top: 10px; }
+.ai-ask input { flex: 1; min-width: 0; padding: 9px 12px; font: inherit; font-size: 16px; color: var(--text); background: rgba(255,255,255,.07); border: 1px solid var(--line); border-radius: 12px; }
+.ai-ask .btn { flex: none; width: auto; margin: 0; }
+
+/* 購物紀錄 */
+.history { max-height: 55vh; overflow-y: auto; }
+.history h4 { margin: 12px 0 6px; font-size: 14px; color: var(--accent); }
+.history-row { padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.5; }
+.history-row small { color: var(--muted); }
+.history-row p { margin: 2px 0 0; color: var(--muted); }

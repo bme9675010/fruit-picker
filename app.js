@@ -4,7 +4,12 @@ import {
   CLIPVisionModelWithProjection,
   RawImage,
 } from './vendor/transformers-4.3.1.min.js';
-import { FRUITS, VEGETABLES, PROTEINS, GROUPS, TIP_LABELS, QUALITY, PRICE_RULES } from './fruits.js';
+import { FRUITS, VEGETABLES, PROTEINS, GROUPS, TIP_LABELS, QUALITY } from './fruits.js';
+import { showPrice } from './price.js';
+import { prefetchOcr, readDate } from './ocr.js';
+import { initAi, setAiHint } from './ai.js';
+import { record, renderHistory, clearHistory } from './history.js';
+import { initBackup, PROTO_MAX } from './backup.js';
 
 // 程式庫與 ONNX Runtime 放在這個網站裡（vendor/，見 tools/vendor.mjs），不依賴 jsDelivr；
 // wasm 的快取交給 sw.js，避免同一個檔案在瀏覽器裡存兩份。
@@ -40,8 +45,8 @@ const LITE_KEY = 'fp-lite';
 const MODEL_FILE = { main: 'embeddings-s1.json', lite: 'embeddings.json' };
 // 外觀判斷（新鮮／碰傷／腐爛、生／熟）的文字特徵，見 tools/build-quality.mjs
 const QUALITY_FILE = { main: 'quality-s1.json', lite: 'quality.json' };
-const Q_EMA = 0.35;
-const ROT_UNKNOWN_MARGIN = 2;  // 認不出品項時，「爛了沒」門檻再加這麼多（見 warnIfRotten）          // 即時模式的外觀判斷平滑，比辨識更保守
+const Q_EMA = 0.35;          // 即時模式的外觀判斷平滑，比辨識更保守
+const ROT_UNKNOWN_MARGIN = 2; // 認不出品項時，「爛了沒」門檻再加這麼多（見 warnIfRotten）
 const readyLabel = () => (session(LITE_KEY) ? '辨識中・輕量 ⇄' : '辨識中');
 const EMA = 0.45;            // 新結果的權重，越小畫面越穩定
 const SHOW_AT = 0.45;        // 機率超過這個值才顯示為辨識結果
@@ -54,7 +59,6 @@ const LOGIT_SCALE = 100;
 // 不同模型的特徵不能混用，所以依模型分開存（key 後面接模型名稱）。
 const PROTO_KEY = 'fruit-protos:';
 const OLD_PROTO_KEY = 'fruit-protos-v1'; // 舊版不分模型的資料，已無法使用
-const PROTO_MAX = 15;        // 每種水果最多記幾張
 const PROTO_ALPHA = 10;
 const PROTO_BETA = 5.5;
 
@@ -180,10 +184,11 @@ function saveProtos() {
   }
 }
 
-function learn(id) {
-  if (!lastEmbedding) return false;
+// v：要記住的畫面特徵（預設是最近一次辨識的畫面；問 AI 時傳入按下當下的畫面）
+function learn(id, v = lastEmbedding) {
+  if (!v || !modelId) return false;
   const list = (protos[id] ??= []);
-  list.push(Float32Array.from(lastEmbedding));
+  list.push(Float32Array.from(v));
   if (list.length > PROTO_MAX) list.shift();
   saveProtos();
   return true;
@@ -411,6 +416,7 @@ async function tick() {
       render(ema, true);
       if (shown && tipsFor === shown) updateQuality(shown, v, true); // 正在問二選一時不判斷
       stableTicks = tipsFor && tipsFor === before ? stableTicks + 1 : 0;
+      if (stableTicks === STABLE_TICKS && shown && tipsFor === shown) noteItem(shown);
       if (errorTicks) setStatus(readyLabel()); // 從錯誤中恢復，狀態列改回來
       errorTicks = 0;
     }
@@ -457,6 +463,7 @@ function render(probs, live) {
   else showSearching(live);
   // 認不出品項（或還在二選一）時，「爛了沒」分類器不需要知道品項：畫面看起來爛了就直接提醒
   if (view.kind === 'search' || view.kind === 'ask') warnIfRotten(lastEmbedding, live);
+  setAiHint(view.kind !== 'fruit');
   renderChips(ranked.filter((c) => c.p >= 0.05).slice(0, 4));
 }
 
@@ -613,86 +620,6 @@ function showGroup(group, members) {
   els.tips.replaceChildren(wrap);
 }
 
-// ---------- 批發價（農業部開放資料，免費、不需金鑰；手機直接連線，沒網路就不顯示） ----------
-const PRICE_API = {
-  farm: 'https://data.moa.gov.tw/Service/OpenData/FromM/FarmTransData.aspx',
-  fish: 'https://data.moa.gov.tw/Service/OpenData/FromM/AquaticTransData.aspx',
-};
-const PRICE_KEY = 'fp-price:';
-const priceCache = new Map(); // 同一天內的查詢結果
-const rocDate = (d, sep) => [d.getFullYear() - 1911, String(d.getMonth() + 1).padStart(2, '0'), String(d.getDate()).padStart(2, '0')].join(sep);
-const daysAgo = (n) => new Date(Date.now() - n * 86400000);
-
-// 把交易資料整理成「最近一個交易日的全台均價（依交易量加權）」與「之前幾天的均價」。rows：[{ date, name, price, volume }]
-function summarizePrice(rows, rule) {
-  const [, q, re] = rule;
-  const rx = new RegExp(re ?? `^${q}(-|$)`);
-  const byDate = new Map();
-  for (const r of rows) {
-    if (!r.name || !rx.test(r.name) || !(r.volume > 0) || !(r.price > 0)) continue;
-    const d = byDate.get(r.date) ?? { sum: 0, vol: 0 };
-    d.sum += r.price * r.volume;
-    d.vol += r.volume;
-    byDate.set(r.date, d);
-  }
-  const dates = [...byDate.keys()].sort();
-  if (!dates.length) return null;
-  const last = dates[dates.length - 1], cur = byDate.get(last);
-  const before = dates.slice(0, -1).map((d) => byDate.get(d)).reduce((a, d) => ({ sum: a.sum + d.sum, vol: a.vol + d.vol }), { sum: 0, vol: 0 });
-  return { date: last, price: cur.sum / cur.vol, prev: before.vol ? before.sum / before.vol : null };
-}
-
-async function fetchPriceRows(rule) {
-  const [set, q] = rule;
-  const today = rocDate(new Date(), '.');
-  const key = `${set}:${q}`;
-  if (priceCache.has(key)) return priceCache.get(key);
-  try {
-    const saved = JSON.parse(localStorage.getItem(PRICE_KEY + key));
-    if (saved?.day === today) { priceCache.set(key, saved.rows); return saved.rows; }
-  } catch {}
-  let rows;
-  if (set === 'farm') {
-    // 依品名查詢（部分比對），近 10 天
-    const url = `${PRICE_API.farm}?Crop=${encodeURIComponent(q)}&StartDate=${rocDate(daysAgo(10), '.')}&EndDate=${today}`;
-    const data = await fetch(url, { signal: AbortSignal.timeout(10000) }).then((r) => r.json());
-    rows = data.map((r) => ({ date: r['交易日期'], name: r['作物名稱'], price: r['平均價'], volume: r['交易量'] }));
-  } else {
-    // 漁產品不能依品名查詢，只抓近 4 天全部（約數百 KB），再自己篩選
-    const url = `${PRICE_API.fish}?StartDate=${rocDate(daysAgo(4), '')}&EndDate=${rocDate(new Date(), '')}`;
-    const data = await fetch(url, { signal: AbortSignal.timeout(15000) }).then((r) => r.json());
-    rows = data.map((r) => ({ date: r['交易日期'], name: r['魚貨名稱'], price: +r['平均價'], volume: +r['交易量'] }));
-  }
-  priceCache.set(key, rows);
-  // 漁產品整包太大，不存 localStorage
-  if (set === 'farm') try { localStorage.setItem(PRICE_KEY + key, JSON.stringify({ day: today, rows })); } catch {}
-  return rows;
-}
-
-async function showPrice(id) {
-  els.price.hidden = true;
-  const rule = PRICE_RULES[id];
-  if (!rule) return;
-  try {
-    const s = summarizePrice(await fetchPriceRows(rule), rule);
-    if (tipsFor !== id) return; // 查詢期間已換成別的品項
-    els.price.replaceChildren();
-    if (!s) {
-      els.price.textContent = '💰 近期沒有批發交易（可能不是產季）';
-    } else {
-      const md = s.date.replace(/^(\d{3})\.?(\d{2})\.?(\d{2})$/, (_, y, m, d) => `${+m}/${+d}`);
-      const change = s.prev ? Math.round((s.price / s.prev - 1) * 100) : 0;
-      const trend = !s.prev || Math.abs(change) < 5 ? '' : `・比前幾天${change > 0 ? '貴' : '便宜'} ${Math.abs(change)}%`;
-      const b = Object.assign(document.createElement('b'), { textContent: `NT$${Math.round(s.price)}／公斤` });
-      const note = Object.assign(document.createElement('small'), { textContent: '　批發價，零售通常較高' });
-      els.price.append(`💰 批發均價 `, b, `（${md}，全台市場）${trend}`, note);
-    }
-    els.price.hidden = false;
-  } catch (err) {
-    console.warn('批發價查詢失敗', err); // 沒網路或資料來源暫停：不顯示就好
-  }
-}
-
 function showFruit(id, metaHtml) {
   const f = fruitById[id];
   els.emoji.textContent = f.emoji;
@@ -702,7 +629,7 @@ function showFruit(id, metaHtml) {
   if (tipsFor === id) return;
   tipsFor = id;
   stopSpeaking();
-  showPrice(id);
+  showPrice(els.price, id, (x) => tipsFor === x).then((price) => price && record(itemOf(id), { price }, false));
   els.tips.replaceChildren(
     ...(f.checklist ? [checklist(f)] : []),
     ...Object.entries(TIP_LABELS)
@@ -743,38 +670,14 @@ function checklist(f) {
   const dateBtn = Object.assign(document.createElement('button'), { className: 'btn small date-btn', type: 'button', textContent: '📅 用鏡頭讀包裝上的日期' });
   const dateOut = Object.assign(document.createElement('div'), { className: 'date-out' });
   dateOut.setAttribute('role', 'status');
-  dateBtn.onclick = () => readDate(dateOut, dateBtn);
+  dateBtn.onclick = async () => {
+    const date = await readDate(dateOut, dateBtn, dateImage());
+    if (date) record(itemOf(f.id), { date });
+  };
   group.append(h, ul, dateBtn, dateOut);
   return group;
 }
 
-// ---------- 讀包裝日期（Tesseract.js 文字辨識：繁體中文＋英數字，約 9MB） ----------
-// 模型載入後趁有網路時先請 sw.js 預存這些檔案，在市場沒網路時第一次按也能用（省流量模式不預存）
-function prefetchOcr() {
-  if (navigator.connection?.saveData) return;
-  navigator.serviceWorker?.ready.then((reg) => reg.active?.postMessage('prefetch-ocr')).catch(() => {});
-}
-const TESS_DIR = new URL('vendor/tesseract-7.0.0/', location.href).href;
-let ocrWorker = null;
-function loadScript(src) {
-  return new Promise((resolve, reject) => {
-    const el = Object.assign(document.createElement('script'), { src, onload: resolve, onerror: () => reject(new Error('程式庫下載失敗')) });
-    document.head.append(el);
-  });
-}
-async function getOcr() {
-  ocrWorker ??= (async () => {
-    if (!window.Tesseract) await loadScript(`${TESS_DIR}tesseract.min.js`);
-    // workerBlobURL: false：worker 直接從網址載入，它下載的檔案才會經過 sw.js（離線時從快取拿）
-    const worker = await Tesseract.createWorker(['chi_tra', 'eng'], 1, {
-      workerPath: `${TESS_DIR}worker.min.js`, corePath: `${TESS_DIR}tesseract-core-simd-lstm.wasm.js`,
-      langPath: TESS_DIR.replace(/\/$/, ''), workerBlobURL: false,
-    });
-    // 不限定字元：實測限定字元集反而會把其他字讀成亂碼
-    return worker;
-  })().catch((err) => { ocrWorker = null; throw err; });
-  return ocrWorker;
-}
 // 要辨識的畫面：照片模式用整張照片；相機模式用對準框裡的畫面（原始解析度，小字才讀得到）
 function dateImage() {
   if (!els.still.hidden) return els.still;
@@ -789,78 +692,6 @@ function dateImage() {
   c.getContext('2d').drawImage(v, (r.left - offX) / scale, (r.top - offY) / scale, size, size, 0, 0, c.width, c.height);
   return c;
 }
-// 從辨識出的文字找日期：2026.11.30、2026/11/30、26-11-30、115.11.30（民國年）、20261130
-function findDates(text, today = new Date()) {
-  const found = new Map();
-  const add = (y, m, d) => {
-    y = +y; m = +m; d = +d;
-    if (y < 100) y += 2000; else if (y < 200) y += 1911; // 兩位數西元年、三位數民國年
-    const date = new Date(y, m - 1, d);
-    if (y < today.getFullYear() - 3 || y > today.getFullYear() + 5 || date.getMonth() !== m - 1 || date.getDate() !== d) return;
-    found.set(date.getTime(), date);
-  };
-  for (const m of text.matchAll(/(?<!\d)(\d{2,4})\s?[./-]\s?(\d{1,2})\s?[./-]\s?(\d{1,2})(?!\d)/g)) add(m[1], m[2], m[3]);
-  for (const m of text.matchAll(/(?<!\d)(20\d{2})(\d{2})(\d{2})(?!\d)/g)) add(m[1], m[2], m[3]);
-  return [...found.values()].sort((a, b) => a - b);
-}
-// 日期旁邊的字：分辨有效期限與製造日期
-const EXP_RE = /有效|保存期限|到期|賞味|期限|EXP|BB/i;
-const MFG_RE = /製造|生產|包裝|出廠|MFG|PKD/i;
-function labelDates(text, today = new Date()) {
-  const out = [];
-  let pending = null; // 上一行只有「有效日期：」沒有日期時，套用到下一行
-  for (const line of text.split(/\n+/)) {
-    const flat = line.replace(/(\d+)\s*年\s*(\d+)\s*月\s*(\d+)\s*日?/g, '$1.$2.$3');
-    const dates = findDates(flat, today);
-    const plain = line.replace(/\s+/g, ''); // 中文辨識結果字和字之間常有空格（「有 效 日 期」）
-    const kind = EXP_RE.test(plain) ? 'exp' : MFG_RE.test(plain) ? 'mfg' : null;
-    if (!dates.length) { pending = kind; continue; }
-    // 同一行有兩個日期、標籤卻只有一個時分不出來，就不標
-    for (const date of dates) out.push({ date, kind: dates.length === 1 ? kind ?? pending : null });
-    pending = null;
-  }
-  const seen = new Map();
-  for (const d of out) if (!seen.has(+d.date) || d.kind) seen.set(+d.date, d);
-  return [...seen.values()].sort((a, b) => a.date - b.date);
-}
-
-async function readDate(out, btn) {
-  const img = dateImage();
-  if (!img) return;
-  btn.disabled = true;
-  out.textContent = '讀取中…';
-  try {
-    const { data } = await (await getOcr()).recognize(img);
-    const found = labelDates(data.text);
-    const dates = found.map((d) => d.date);
-    if (!dates.length) {
-      out.textContent = '沒讀到日期。把日期移到框框中間、靠近一點並對焦清楚，再試一次。';
-      return;
-    }
-    const today = new Date(); today.setHours(0, 0, 0, 0);
-    const fmt = (d) => `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
-    const days = (d) => Math.round((d - today) / 86400000);
-    const rel = (n) => (n > 0 ? `還有 ${n} 天` : n === 0 ? '就是今天' : `已過 ${-n} 天`);
-    // 有標「有效日期」就用它；沒有的話，最晚的日期通常是有效期限
-    const exps = found.filter((d) => d.kind === 'exp');
-    const pool = exps.length ? exps : found;
-    const n = days(pool[pool.length - 1].date);
-    const verdict = n < 0 ? '🚫 已經過期，不要買' : n <= 1 ? '⚠️ 快到期了，要買就今天煮' : '👍 日期還沒到';
-    const label = { exp: '有效期限 ', mfg: '製造日期 ' };
-    out.textContent = [
-      verdict,
-      `讀到：${found.map((d) => `${label[d.kind] ?? ''}${fmt(d.date)}（${rel(days(d.date))}）`).join('、')}`,
-      !exps.length && dates.length > 1 && '沒看到「有效日期」字樣，以最晚的日期當有效期限。',
-      '數字可能讀錯，請再用眼睛確認一次。',
-    ].filter(Boolean).join('\n');
-  } catch (err) {
-    console.error(err);
-    out.textContent = `讀取失敗：${err.message}`;
-  } finally {
-    btn.disabled = false;
-  }
-}
-
 function disclaimer(f) {
   const p = document.createElement('p');
   p.className = 'disclaimer';
@@ -932,6 +763,8 @@ function pin(id, fromList = false) {
   const learnedMsg = '手動選擇・已記住這個畫面，下次會更準';
   showFruit(id, !fromList && learn(id) ? learnedMsg : '手動選擇');
   updateQuality(id, lastEmbedding, false);
+  noteItem(id, !fromList); // 從清單選時鏡頭可能沒對著它，不記外觀判斷
+  setAiHint(false);
   const back = document.createElement('button');
   back.className = 'chip';
   back.textContent = '↺ 重新辨識';
@@ -1016,7 +849,7 @@ async function analyzeFile(file) {
     const probs = classify(v);
     if (req !== photoRequest) return;
     render(probs, false);
-    if (shown && tipsFor === shown) updateQuality(shown, v, false);
+    if (shown && tipsFor === shown) { updateQuality(shown, v, false); noteItem(shown); }
     setStatus('照片模式');
   } catch (err) {
     if (req !== photoRequest) return;
@@ -1145,220 +978,37 @@ els.dialog.addEventListener('close', () => {
 });
 
 
-// ---------- 問 AI（選用）：使用者自己的 Google AI Studio 免費金鑰，只存在這支手機 ----------
-// 金鑰只會送到 generativelanguage.googleapis.com；沒設定金鑰就不顯示按鈕。
-const AI_KEY = 'fp-ai-key';
-const AI_MODEL_KEY = 'fp-ai-model';
-const AI_API = 'https://generativelanguage.googleapis.com/v1beta';
-const AI_FALLBACK_MODEL = 'gemini-2.5-flash';
-const aiEls = { btn: $('aiBtn'), out: $('aiOut'), dialog: $('aiDialog'), key: $('aiKeyInput'), msg: $('aiKeyMsg') };
-const getAiKey = () => { try { return localStorage.getItem(AI_KEY) || ''; } catch { return ''; } };
-function refreshAiButton() { aiEls.btn.hidden = !getAiKey(); }
-
-// 自動挑可用的 Flash 模型（Google 會推出新版本，寫死名稱容易失效），結果存起來，失效時再重新挑
-function pickAiModel(models) {
-  const ok = models.filter((m) => m.supportedGenerationMethods?.includes('generateContent'))
-    .map((m) => m.name.replace(/^models\//, ''))
-    .filter((n) => /^gemini-[\d.]+-flash$/.test(n) || /^gemini-[\d.]+-flash-latest$/.test(n) || n === 'gemini-flash-latest');
-  const ver = (n) => parseFloat(n.match(/gemini-([\d.]+)/)?.[1] ?? '0');
-  ok.sort((a, b) => ver(b) - ver(a) || a.length - b.length);
-  return ok[0] ?? null;
+// ---------- 購物紀錄、備份、問 AI ----------
+const itemOf = (id) => ({ id, name: fruitById[id].name, emoji: fruitById[id].emoji });
+// 記下目前看到的品項與外觀判斷（辨識穩定、手動選擇、照片辨識時）
+function noteItem(id, withQuality = true) {
+  const q = !withQuality || els.quality.hidden ? '' : els.quality.querySelector('b')?.textContent.replace('外觀判斷：', '');
+  record(itemOf(id), { quality: q });
 }
-async function aiModel(key, refresh = false) {
-  if (!refresh) try { const saved = localStorage.getItem(AI_MODEL_KEY); if (saved) return saved; } catch {}
-  let model = AI_FALLBACK_MODEL;
-  try {
-    const res = await fetch(`${AI_API}/models?pageSize=200`, { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(10000) });
-    if (res.ok) model = pickAiModel((await res.json()).models ?? []) ?? model;
-  } catch {}
-  try { localStorage.setItem(AI_MODEL_KEY, model); } catch {}
-  return model;
-}
-
-const AI_SCHEMA = {
-  type: 'OBJECT',
-  properties: {
-    item: { type: 'STRING', description: '畫面主體是什麼食材（繁體中文常用名稱）；看不出來就填「不確定」' },
-    confidence: { type: 'STRING', enum: ['高', '中', '低'] },
-    verdict: { type: 'STRING', enum: ['good', 'warn', 'bad', 'unknown'], description: '外觀看起來適不適合買' },
-    condition: { type: 'STRING', description: '一兩句描述看到的外觀狀況（顏色、斑點、碰傷、新鮮度、熟度）' },
-    label: { type: 'STRING', description: '畫面中包裝標籤上讀到的重點（品名、有效日期、製造日期、重量、價格、產地）；沒有標籤就空字串' },
-    tips: { type: 'ARRAY', items: { type: 'STRING' }, description: '2 到 4 條針對這個食材、這個畫面的挑選建議' },
-  },
-  required: ['item', 'confidence', 'verdict', 'condition', 'label', 'tips'],
-};
-
-// AI 用的畫面：相機模式取整個畫面（比對準框多一點背景，方便看標籤），照片模式用整張照片；長邊縮到 1024
-function aiImage() {
-  const src = !els.still.hidden ? els.still : els.video;
-  const w = src.naturalWidth || src.videoWidth, h = src.naturalHeight || src.videoHeight;
-  if (!w || !h) return null;
-  const k = Math.min(1, 1024 / Math.max(w, h));
-  const c = document.createElement('canvas');
-  c.width = Math.round(w * k); c.height = Math.round(h * k);
-  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
-  return c.toDataURL('image/jpeg', 0.85).split(',')[1];
-}
-
-function aiPrompt(guess) {
-  const today = new Date().toLocaleDateString('zh-TW');
-  return [
-    '你是台灣傳統市場與超市的挑菜助手，使用者正拿手機對著要買的食材（蔬果、魚、海鮮、肉、蛋、豆製品或包裝食品）。',
-    '請看照片判斷：這是什麼、外觀狀況、適不適合買，並給具體的挑選建議。只根據照片看得到的內容回答，看不清楚就說不確定，不要猜。',
-    `今天是 ${today}；如果有包裝標籤，請讀出日期並說明離有效期限還有幾天。`,
-    '生鮮肉品、海鮮只能從外觀提醒注意事項，要提醒使用者以氣味、觸感與標示為準。',
-    guess ? `（手機上的小模型猜測是「${guess}」，可能是錯的，僅供參考。）` : '',
-    '用繁體中文回答。',
-  ].filter(Boolean).join('\n');
-}
-
-// 呼叫 Gemini，回傳解析好的 JSON；錯誤轉成看得懂的訊息
-async function askGemini(key, image, guess, retry = true) {
-  const model = await aiModel(key);
-  const res = await fetch(`${AI_API}/models/${model}:generateContent`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-    signal: AbortSignal.timeout(45000),
-    body: JSON.stringify({
-      contents: [{ role: 'user', parts: [{ text: aiPrompt(guess) }, { inline_data: { mime_type: 'image/jpeg', data: image } }] }],
-      generationConfig: { responseMimeType: 'application/json', responseSchema: AI_SCHEMA, temperature: 0.2 },
-    }),
-  });
-  if (res.status === 404 && retry) { await aiModel(key, true); return askGemini(key, image, guess, false); } // 模型下架：重新挑
-  if (!res.ok) {
-    const detail = await res.json().catch(() => null);
-    const msg = detail?.error?.message ?? '';
-    if (res.status === 400 && /api key/i.test(msg)) throw new Error('金鑰無效，請到設定重新貼上');
-    if (res.status === 403) throw new Error('這把金鑰沒有權限使用 Gemini API（請確認是在 AI Studio 建立的）');
-    if (res.status === 429) throw new Error('免費額度暫時用完了，等一下再試（每分鐘、每天都有次數上限）');
-    throw new Error(`AI 服務錯誤（${res.status}）${msg ? `：${msg.slice(0, 80)}` : ''}`);
-  }
-  return parseAiResponse(await res.json());
-}
-
-function parseAiResponse(data) {
-  const cand = data?.candidates?.[0];
-  if (!cand) throw new Error(data?.promptFeedback?.blockReason ? 'AI 拒絕回答這張圖' : 'AI 沒有回應');
-  const text = (cand.content?.parts ?? []).map((p) => p.text ?? '').join('');
-  let r;
-  try { r = JSON.parse(text); } catch { throw new Error('AI 回應的格式看不懂，再試一次'); }
-  return {
-    item: String(r.item ?? '不確定'), confidence: String(r.confidence ?? '低'),
-    verdict: ['good', 'warn', 'bad'].includes(r.verdict) ? r.verdict : 'unknown',
-    condition: String(r.condition ?? ''), label: String(r.label ?? ''),
-    tips: Array.isArray(r.tips) ? r.tips.map(String).slice(0, 5) : [],
-  };
-}
-
-// AI 說的品名對到清單裡的哪一項（「香蕉」→ banana；「台灣鯛」→ tilapia）
-function matchItem(name) {
-  const n = name.replace(/[\s（）()]/g, '');
-  if (!n || n === '不確定') return null;
-  let best = null;
-  for (const f of Object.values(fruitById)) {
-    for (const alias of f.name.split(/[／（）]/).map((s) => s.trim()).filter((s) => s.length >= 2)) {
-      if ((n.includes(alias) || alias.includes(n)) && (!best || alias.length > best.len)) best = { id: f.id, len: alias.length };
-    }
-  }
-  return best?.id ?? null;
-}
-
-function renderAi(r) {
-  aiEls.out.replaceChildren();
-  const icon = { good: '👍', warn: '⚠️', bad: '🚫', unknown: '🤖' }[r.verdict];
-  const head = Object.assign(document.createElement('b'), { textContent: `${icon} AI：${r.item}（信心${r.confidence}）` });
-  const close = Object.assign(document.createElement('button'), { type: 'button', className: 'ai-close', textContent: '✕', ariaLabel: '關閉 AI 回答' });
-  close.onclick = () => { aiEls.out.hidden = true; };
-  const parts = [head, close];
-  if (r.condition) parts.push(Object.assign(document.createElement('p'), { textContent: r.condition }));
-  if (r.label) parts.push(Object.assign(document.createElement('p'), { className: 'ai-label', textContent: `🏷 ${r.label}` }));
-  if (r.tips.length) {
-    const ul = document.createElement('ul');
-    for (const t of r.tips) ul.append(Object.assign(document.createElement('li'), { textContent: t }));
-    parts.push(ul);
-  }
-  const id = matchItem(r.item);
-  if (id && id !== tipsFor) {
-    const go = Object.assign(document.createElement('button'), { type: 'button', className: 'chip', textContent: `看${fruitById[id].name}的挑法` });
-    go.onclick = () => { pin(id, true); go.remove(); };
-    parts.push(go);
-  }
-  parts.push(Object.assign(document.createElement('small'), { textContent: 'AI 判斷，可能出錯，僅供參考；生鮮請以氣味、觸感與標示為準。' }));
-  aiEls.out.className = `ai-out ${r.verdict}`;
-  aiEls.out.append(...parts);
-  aiEls.out.hidden = false;
-}
-
-aiEls.btn.onclick = async () => {
-  const key = getAiKey();
-  const image = aiImage();
-  if (!key || !image) return;
-  aiEls.btn.disabled = true;
-  aiEls.out.className = 'ai-out';
-  aiEls.out.textContent = '🤖 AI 看圖中…（約 2–10 秒）';
-  aiEls.out.hidden = false;
-  try {
-    renderAi(await askGemini(key, image, fruitById[tipsFor]?.name ?? ''));
-  } catch (err) {
-    console.warn(err);
-    aiEls.out.textContent = `🤖 ${err.name === 'TimeoutError' ? 'AI 太久沒回應，請再試一次' : err instanceof TypeError ? '連不上 AI（可能沒有網路）' : err.message}`;
-  } finally {
-    aiEls.btn.disabled = false;
-  }
-};
-
-// 設定金鑰
-$('aiSetupBtn').onclick = () => {
-  aiEls.key.value = '';
-  aiEls.key.placeholder = getAiKey() ? `已設定（…${getAiKey().slice(-4)}），貼上新的會取代` : '貼上 API 金鑰';
-  aiEls.msg.textContent = '';
+$('historyOpenBtn').onclick = () => {
+  renderHistory($('historyList'));
   els.dialog.close();
-  aiEls.dialog.showModal();
+  $('historyDialog').showModal();
 };
-$('aiSaveBtn').onclick = async () => {
-  const key = aiEls.key.value.trim();
-  if (!key) { aiEls.msg.textContent = '請先貼上金鑰'; return; }
-  aiEls.msg.textContent = '確認金鑰中…';
-  try {
-    const res = await fetch(`${AI_API}/models?pageSize=200`, { headers: { 'x-goog-api-key': key }, signal: AbortSignal.timeout(10000) });
-    if (!res.ok) { aiEls.msg.textContent = res.status === 400 || res.status === 403 ? '這把金鑰不能用，請確認有完整複製' : `確認失敗（${res.status}），稍後再試`; return; }
-    const model = pickAiModel((await res.json()).models ?? []) ?? AI_FALLBACK_MODEL;
-    localStorage.setItem(AI_KEY, key);
-    localStorage.setItem(AI_MODEL_KEY, model);
-    aiEls.msg.textContent = `✅ 已儲存（使用 ${model}）`;
-    refreshAiButton();
-    setTimeout(() => aiEls.dialog.close(), 900);
-  } catch (err) {
-    aiEls.msg.textContent = err instanceof TypeError || err.name === 'TimeoutError' ? '連不上 Google（可能沒有網路）' : `無法儲存：${err.message}`;
-  }
+$('historyClearBtn').onclick = () => {
+  if (!confirm('要清除所有購物紀錄嗎？')) return;
+  clearHistory();
+  renderHistory($('historyList'));
 };
-$('aiClearBtn').onclick = () => {
-  try { localStorage.removeItem(AI_KEY); localStorage.removeItem(AI_MODEL_KEY); } catch {}
-  aiEls.msg.textContent = '已刪除這支手機上的金鑰';
-  aiEls.out.hidden = true;
-  refreshAiButton();
-};
-refreshAiButton();
-
-// 匯出教過的畫面（只有影像特徵數值，不含照片），寄給開發者併入訓練、改進辨識（見 tools/train.mjs）
-$('exportBtn').onclick = () => {
-  const count = Object.values(protos).reduce((n, list) => n + list.length, 0);
-  if (!modelId || !count) {
-    alert('還沒有教過的畫面。辨識時點候選、二選一，或在清單選了之後按「記住這個畫面」，就會累積起來。');
-    return;
-  }
-  const data = {
-    app: 'fruit-picker', format: 1, model: modelId, exportedAt: new Date().toISOString(),
-    protos: Object.fromEntries(Object.entries(protos).map(([id, list]) => [id, list.map(encodeVec)])),
-  };
-  const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
-  const a = Object.assign(document.createElement('a'), { href: url, download: `fruit-picker-taught-${new Date().toISOString().slice(0, 10)}.json` });
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10000);
-  setStatus(`已匯出 ${count} 個畫面`);
-};
+initBackup({
+  closeList: () => els.dialog.close(),
+  onRestored: () => { if (modelId) protos = loadProtos(); },
+});
+initAi({
+  fruitById,
+  current: () => tipsFor,
+  pin: (id) => pin(id, true),
+  media: () => ({ still: els.still, video: els.video }),
+  embedding: () => (lastEmbedding ? Float32Array.from(lastEmbedding) : null),
+  learn,
+  record,
+  closeList: () => els.dialog.close(),
+});
 
 // 「正常離開」的標記：重新整理、關閉分頁會觸發 pagehide；切到別的 App 會觸發 visibilitychange。
 // 在背景被系統回收是正常現象，不算當機；只有使用中突然被關掉（多半是記憶體不足）才沒有這個標記。

@@ -77,7 +77,8 @@
         </div>
         <button class="btn ghost" value="close">關閉</button>
         <button class="btn ghost reset" type="button" id="aiSetupBtn">🤖 設定 AI 金鑰（Google AI Studio，免費）</button>
-        <button class="btn ghost reset" type="button" id="exportBtn">匯出教過的畫面（幫忙改進辨識）</button>
+        <button class="btn ghost reset" type="button" id="historyOpenBtn">🧾 購物紀錄</button>
+        <button class="btn ghost reset" type="button" id="backupOpenBtn">💾 備份／還原（換手機用）</button>
         <button class="btn ghost reset" value="reset">清除教過的畫面</button>
       </form>
     </dialog>
@@ -96,6 +97,27 @@
         <button class="btn primary" type="button" id="aiSaveBtn">儲存</button>
         <button class="btn ghost" value="close">關閉</button>
         <button class="btn ghost reset" type="button" id="aiClearBtn">刪除這支手機上的金鑰</button>
+      </form>
+    </dialog>
+    <dialog id="historyDialog">
+      <form method="dialog">
+        <h3>🧾 購物紀錄</h3>
+        <p class="hint">辨識結果穩定、手動選擇、讀日期或問 AI 時自動記下（15 分鐘內同一樣併成一筆），只存在這支手機。</p>
+        <div id="historyList" class="history"></div>
+        <button class="btn ghost" value="close">關閉</button>
+        <button class="btn ghost reset" type="button" id="historyClearBtn">清除購物紀錄</button>
+      </form>
+    </dialog>
+
+    <dialog id="backupDialog">
+      <form method="dialog">
+        <h3>💾 備份／還原</h3>
+        <p class="hint">備份教過的畫面與購物紀錄，換手機時在新手機按「從備份還原」。檔案只有特徵數值、沒有照片；也可以寄給開發者幫忙改進辨識（寄之前不要勾 AI 金鑰）。</p>
+        <label class="season-toggle"><input id="backupIncludeKey" type="checkbox"> 一併備份 AI 金鑰（只在自己的手機之間搬移時勾選）</label>
+        <button class="btn primary" type="button" id="backupExportBtn">匯出備份檔</button>
+        <label class="btn">📥 從備份還原<input id="backupFile" type="file" accept="application/json,.json" hidden></label>
+        <p id="backupMsg" class="hint" role="status"></p>
+        <button class="btn ghost" value="close">關閉</button>
       </form>
     </dialog>
   </main>

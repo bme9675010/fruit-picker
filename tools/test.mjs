@@ -1,14 +1,16 @@
-// 從 app.js / sw.js 取出實際程式碼，在模擬環境裡測試邏輯（不需要瀏覽器）。
+// 從 app.js 與各模組、sw.js 取出實際程式碼，在模擬環境裡測試邏輯（不需要瀏覽器）。
 // 用法：cd tools && npm test
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url)).replace(/\\/g, '/');
-const app = await readFile(root + 'app.js', 'utf8');
+// app.js 與拆出去的模組一起搜尋（grab 依函式名稱找）
+const app = (await Promise.all(['app.js', 'price.js', 'ocr.js', 'ai.js', 'history.js', 'backup.js'].map((f) => readFile(root + f, 'utf8')))).join('\n');
 const grab = (name) => {
   const start = app.indexOf(`function ${name}(`);
-  let depth = 0, i = app.indexOf('{', start);
+  if (start < 0) throw new Error(`找不到 ${name}`);
+  let depth = 0, i = app.indexOf(') {', start) + 2; // 函式本體的大括號（跳過參數預設值的 {}）
   for (; i < app.length; i++) { if (app[i] === '{') depth++; if (app[i] === '}' && --depth === 0) break; }
   return app.slice(start, i + 1);
 };
@@ -135,14 +137,30 @@ const pickAiModel = new Function(`${grab('pickAiModel')}\nreturn pickAiModel;`)(
 const gm = (n) => ({ name: `models/${n}`, supportedGenerationMethods: ['generateContent'] });
 check('自動挑最新的 Flash 模型（不挑 lite、pro、預覽版）', pickAiModel([gm('gemini-2.0-flash'), gm('gemini-2.5-flash'), gm('gemini-2.5-flash-lite'), gm('gemini-2.5-pro'), gm('gemini-3.0-flash-preview-09'), { name: 'models/embedding-001', supportedGenerationMethods: ['embedContent'] }]) === 'gemini-2.5-flash');
 check('沒有可用模型時回傳 null', pickAiModel([]) === null);
-const parseAiResponse = new Function(`${grab('parseAiResponse')}\nreturn parseAiResponse;`)();
+const parseAiResponse = new Function(`${grab('responseText')}
+${grab('parseAiResponse')}\nreturn parseAiResponse;`)();
 const pr = parseAiResponse({ candidates: [{ content: { parts: [{ text: JSON.stringify({ item: '香蕉', confidence: '高', verdict: 'good', condition: '黃色帶少許斑點', label: '', tips: ['挑果柄青綠的'] }) }] } }] });
 check('解析 AI 回應', pr.item === '香蕉' && pr.verdict === 'good' && pr.tips.length === 1);
 let threw = ''; try { parseAiResponse({ candidates: [{ content: { parts: [{ text: '不是 JSON' }] } }] }); } catch (e) { threw = e.message; }
 check('AI 回應格式錯誤時給看得懂的訊息', /格式/.test(threw), threw);
-const matchItem = new Function('fruitById', `${grab('matchItem')}\nreturn matchItem;`)(fruitById);
-const mi = ['香蕉', '台灣鯛', '吳郭魚', '豬五花肉片', '不確定', '紅心芭樂', '草蝦'].map(matchItem).join();
+const matchItem = new Function(`${grab('matchItem')}\nreturn matchItem;`)();
+const mi = ['香蕉', '台灣鯛', '吳郭魚', '豬五花肉片', '不確定', '紅心芭樂', '草蝦'].map((n) => matchItem(n, fruitById)).join();
 check('AI 品名對應到清單', mi === 'banana,tilapia,tilapia,pork_belly,,guava,grass_shrimp', mi);
+
+// ---- 2i. 購物紀錄、備份合併 ----
+const mr = new Function(`const MERGE_MS = 15 * 60 * 1000; const MAX = 300;\n${grab('mergeRecord')}\nreturn mergeRecord;`)();
+let hist = mr([], { id: 'banana', name: '香蕉', emoji: '🍌' }, { quality: '熟度剛好' }, 1000);
+hist = mr(hist, { id: 'banana', name: '香蕉' }, { price: 'NT$45' }, 1000 + 60000);
+hist = mr(hist, { id: 'apple', name: '蘋果' }, { price: 'NT$90' }, 1000 + 120000, false);
+check('紀錄：15 分鐘內同品項併成一筆、只更新不新增時不會多出一筆', hist.length === 1 && hist[0].quality === '熟度剛好' && hist[0].price === 'NT$45', JSON.stringify(hist));
+hist = mr(hist, { id: 'banana', name: '香蕉' }, { quality: '熟過頭了' }, 1000 + 20 * 60000);
+check('紀錄：超過 15 分鐘另起一筆，新的在前', hist.length === 2 && hist[0].quality === '熟過頭了');
+const mergeProtos = new Function(`${grab('mergeProtos')}\nreturn mergeProtos;`)();
+const mp = mergeProtos({ banana: ['a', 'b'] }, { banana: ['b', 'c'], apple: ['x'] }, 2);
+check('備份：教過的畫面合併去重、每項最多保留最新的', JSON.stringify(mp) === JSON.stringify({ banana: ['b', 'c'], apple: ['x'] }), JSON.stringify(mp));
+const mergeHistory = new Function(`${grab('mergeHistory')}\nreturn mergeHistory;`)();
+const mh = mergeHistory([{ t: 2, name: 'A' }], [{ t: 2, name: 'A' }, { t: 5, name: 'B' }, { name: '壞資料' }]);
+check('備份：購物紀錄合併去重、依時間排序', mh.map((r) => r.name).join() === 'B,A', JSON.stringify(mh));
 
 // ---- 3. Service worker：路由與離線 ----
 const sw = await readFile(root + 'sw.js', 'utf8');

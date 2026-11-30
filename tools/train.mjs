@@ -98,8 +98,11 @@ const decodeVec = (entry) => {
 let taught = 0;
 for (const name of (await readdir(taughtDir).catch(() => [])).filter((n) => n.endsWith('.json'))) {
   const file = JSON.parse(await readFile(new URL(name, taughtDir), 'utf8'));
-  if (file.app !== 'fruit-picker' || file.model !== text.model) continue; // 不同模型的特徵不能混用
-  for (const [rawId, list] of Object.entries(file.protos)) {
+  if (file.app !== 'fruit-picker') continue;
+  // format 1：只有一個模型；format 2（App 的「備份」）：所有模型，取同一個模型的（不同模型的特徵不能混用）
+  const fileProtos = file.format === 2 ? file.models?.[text.model] : file.model === text.model ? file.protos : null;
+  if (!fileProtos) continue;
+  for (const [rawId, list] of Object.entries(fileProtos)) {
     const id = MERGED[rawId] ?? rawId;
     const y = ids.indexOf(id);
     if (y < 0) continue;
