@@ -18,6 +18,11 @@
     <img id="still" alt="" hidden>
     <div id="reticle" aria-hidden="true"><span></span></div>
 
+    <div id="notice" class="notice" role="status" hidden>
+      <p id="noticeText"></p>
+      <div class="notice-actions"><button id="noticeAct" class="btn small primary" type="button"></button><button id="noticeClose" class="btn small" type="button" aria-label="關閉通知">✕</button></div>
+    </div>
+
     <header id="topbar">
       <div class="brand">🍑 挑食材</div>
       <button id="status" class="pill" type="button" disabled>準備中</button>
@@ -79,7 +84,16 @@
         <button class="btn ghost reset" type="button" id="aiSetupBtn">🤖 設定 AI 金鑰（Google AI Studio，免費）</button>
         <button class="btn ghost reset" type="button" id="historyOpenBtn">🧾 購物紀錄</button>
         <button class="btn ghost reset" type="button" id="backupOpenBtn">💾 備份／還原（換手機用）</button>
-        <button class="btn ghost reset" value="reset">清除教過的畫面</button>
+        <button class="btn ghost reset" type="button" id="taughtOpenBtn">📌 管理教過的畫面</button>
+      </form>
+    </dialog>
+    <dialog id="taughtDialog">
+      <form method="dialog">
+        <h3>📌 教過的畫面</h3>
+        <p class="hint">每個品項最多記住最新的 15 個畫面。教錯的請刪掉：教過的畫面會影響手機上的辨識，備份後也會被拿去每週重新訓練。</p>
+        <div id="taughtList" class="history"></div>
+        <button class="btn ghost" value="close">關閉</button>
+        <button class="btn ghost reset" type="button" id="taughtClearBtn">全部清除</button>
       </form>
     </dialog>
     <dialog id="aiDialog">
@@ -93,7 +107,7 @@
         </ol>
         <input id="aiKeyInput" class="search" type="password" autocomplete="off" spellcheck="false" placeholder="貼上 API 金鑰">
         <p id="aiKeyMsg" class="hint" role="status"></p>
-        <p class="hint">金鑰只存在這支手機的瀏覽器，只會送到 Google。免費方案有每分鐘、每天的次數上限；依 Google 條款，免費方案傳送的內容可能被用來改進他們的產品。</p>
+        <p class="hint">金鑰只存在這支手機的瀏覽器，只會送到 Google。免費方案有每分鐘、每天的次數上限（每天的額度在台灣時間下午 3、4 點重置；Google 不提供查剩餘額度，App 只能自己計次）；依 Google 條款，免費方案傳送的內容可能被用來改進他們的產品。</p>
         <button class="btn primary" type="button" id="aiSaveBtn">儲存</button>
         <button class="btn ghost" value="close">關閉</button>
         <button class="btn ghost reset" type="button" id="aiClearBtn">刪除這支手機上的金鑰</button>
@@ -104,6 +118,8 @@
         <h3>🧾 購物紀錄</h3>
         <p class="hint">辨識結果穩定、手動選擇、讀日期或問 AI 時自動記下（15 分鐘內同一樣併成一筆），只存在這支手機。</p>
         <div id="historyList" class="history"></div>
+        <button class="btn" type="button" id="historyExportBtn">📤 匯出表格（CSV，Excel／Google 試算表可開）</button>
+        <p id="historyMsg" class="hint" role="status"></p>
         <button class="btn ghost" value="close">關閉</button>
         <button class="btn ghost reset" type="button" id="historyClearBtn">清除購物紀錄</button>
       </form>
@@ -114,9 +130,11 @@
         <h3>💾 備份／還原</h3>
         <p class="hint">備份教過的畫面與購物紀錄，換手機時在新手機按「從備份還原」。檔案只有特徵數值、沒有照片；也可以寄給開發者幫忙改進辨識（寄之前不要勾 AI 金鑰）。</p>
         <label class="season-toggle"><input id="backupIncludeKey" type="checkbox"> 一併備份 AI 金鑰（只在自己的手機之間搬移時勾選）</label>
-        <button class="btn primary" type="button" id="backupExportBtn">匯出備份檔</button>
+        <button class="btn primary" type="button" id="backupExportBtn">📤 分享／匯出備份檔</button>
+        <p class="hint backup-drive">每週自動訓練：按上面的按鈕，在分享選單選「雲端硬碟」，存到「挑食材備份」資料夾。</p>
         <label class="btn">📥 從備份還原<input id="backupFile" type="file" accept="application/json,.json" hidden></label>
         <p id="backupMsg" class="hint" role="status"></p>
+        <p id="storageInfo" class="hint"></p>
         <button class="btn ghost" value="close">關閉</button>
       </form>
     </dialog>

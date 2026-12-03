@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url)).replace(/\\/g, '/');
 // app.js 與拆出去的模組一起搜尋（grab 依函式名稱找）
-const app = (await Promise.all(['app.js', 'price.js', 'ocr.js', 'ai.js', 'history.js', 'backup.js'].map((f) => readFile(root + f, 'utf8')))).join('\n');
+const app = (await Promise.all(['app.js', 'price.js', 'ocr.js', 'ai.js', 'history.js', 'backup.js', 'files.js', 'taught.js', 'notice.js'].map((f) => readFile(root + f, 'utf8')))).join('\n');
 const grab = (name) => {
   const start = app.indexOf(`function ${name}(`);
   if (start < 0) throw new Error(`找不到 ${name}`);
@@ -161,6 +161,37 @@ check('備份：教過的畫面合併去重、每項最多保留最新的', JSON
 const mergeHistory = new Function(`${grab('mergeHistory')}\nreturn mergeHistory;`)();
 const mh = mergeHistory([{ t: 2, name: 'A' }], [{ t: 2, name: 'A' }, { t: 5, name: 'B' }, { name: '壞資料' }]);
 check('備份：購物紀錄合併去重、依時間排序', mh.map((r) => r.name).join() === 'B,A', JSON.stringify(mh));
+
+// ---- 2j. 管理教過的畫面、備份提醒、新版本、AI 用量、CSV ----
+const countFrames = new Function(`${grab('countFrames')}\nreturn countFrames;`)();
+check('教過的畫面數：各模型取最多', countFrames({ s1: { a: [1, 2], b: [3] }, s0: { a: [1] } }) === 3 && countFrames({}) === 0);
+const summarizeTaught = new Function(`${grab('summarizeTaught')}\nreturn summarizeTaught;`)();
+const removeTaught = new Function(`${grab('removeTaught')}\nreturn removeTaught;`)();
+const st = summarizeTaught({ s1: { banana: [1, 2, 3], apple: [1] }, s0: { apple: [1, 2], kiwi: [] } });
+check('管理教過的畫面：每項取各模型最多、多的在前、0 個不列', JSON.stringify(st) === JSON.stringify([{ id: 'banana', n: 3 }, { id: 'apple', n: 2 }]), JSON.stringify(st));
+const rt = removeTaught({ s1: { banana: [1], apple: [2] }, s0: { banana: [3] } }, 'banana');
+check('刪除品項：所有模型都拿掉', JSON.stringify(rt) === JSON.stringify({ s1: { apple: [2] }, s0: {} }), JSON.stringify(rt));
+const needsBackupReminder = new Function(`const DAY = 86400000;\n${grab('needsBackupReminder')}\nreturn needsBackupReminder;`)();
+const D = 86400000, now0 = 100 * D;
+check('備份提醒：沒資料不提醒', !needsBackupReminder({ frames: 0, history: 3, last: null, now: now0 }));
+check('備份提醒：教過但從沒備份要提醒', needsBackupReminder({ frames: 2, history: 0, last: null, now: now0 }));
+check('備份提醒：備份後沒教新的、未滿 30 天不提醒', !needsBackupReminder({ frames: 2, history: 50, last: { t: now0 - 20 * D, frames: 2 }, now: now0 }));
+check('備份提醒：教了新的、超過 7 天要提醒', needsBackupReminder({ frames: 5, history: 0, last: { t: now0 - 8 * D, frames: 2 }, now: now0 }));
+check('備份提醒：教了新的但才 3 天不提醒', !needsBackupReminder({ frames: 5, history: 0, last: { t: now0 - 3 * D, frames: 2 }, now: now0 }));
+check('備份提醒：按掉後暫停期間不提醒', !needsBackupReminder({ frames: 5, history: 0, last: null, snoozedUntil: now0 + D, now: now0 }));
+const changedFiles = new Function(`${grab('changedFiles')}\nreturn changedFiles;`)();
+const cf = changedFiles([{ file: 'a', cached: 'W/"1"', latest: '"1"' }, { file: 'b', cached: '"1"', latest: '"2"' }, { file: 'c', cached: null, latest: '"3"' }]);
+check('新版本：版本不同才算、W/ 前綴與缺資料不誤判', cf.join() === 'b', cf.join());
+const bumpUsage = new Function(`${grab('bumpUsage')}\nreturn bumpUsage;`)();
+const usageText = new Function(`${grab('usageText')}\nreturn usageText;`)();
+let u = bumpUsage(null, 'd1'); u = bumpUsage(u, 'd1'); u = bumpUsage(u, 'd1', true);
+check('AI 用量：同一天累加、用完時記下上限', u.n === 2 && u.limit === 2, JSON.stringify(u));
+u = bumpUsage(u, 'd2');
+check('AI 用量：換日歸零但保留上次上限', u.n === 1 && u.limit === 2 && /快到了/.test(usageText({ ...u, n: 2 }, 'd2')) && usageText(u, 'd3').startsWith('今天已問 AI 0 次'), usageText(u, 'd2'));
+const historyCsv = new Function(`${grab('historyCsv')}\nreturn historyCsv;`)();
+const csv = historyCsv([{ t: Date.UTC(2026, 0, 2, 4), name: '香蕉', price: '批發價 45 元, 漲 3%' }, { t: Date.UTC(2026, 0, 1, 4), name: '=蘋果', ai: '說"好"' }]);
+const lines = csv.split('\r\n');
+check('CSV：BOM、標題列、舊的在前、逗號與引號跳脫、防公式', csv.startsWith('\ufeff日期,') && lines.length === 3 && lines[1].includes("'=蘋果") && lines[1].includes('"說""好"""') && lines[2].includes('"批發價 45 元, 漲 3%"'), JSON.stringify(lines));
 
 // ---- 3. Service worker：路由與離線 ----
 const sw = await readFile(root + 'sw.js', 'utf8');

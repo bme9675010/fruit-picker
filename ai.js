@@ -5,8 +5,29 @@ const AI_MODEL_KEY = 'fp-ai-model';
 const AI_API = 'https://generativelanguage.googleapis.com/v1beta';
 const AI_FALLBACK_MODEL = 'gemini-2.5-flash';
 const FOLLOW_UP_MAX = 6; // 每張圖最多追問幾次（免費額度有限）
+const AI_USAGE_KEY = 'fp-ai-usage'; // { day, n: 今天問了幾次, limit: 上次在第幾次用完每日額度 }
 const $ = (id) => document.getElementById(id);
 export const getAiKey = () => { try { return localStorage.getItem(AI_KEY) || ''; } catch { return ''; } };
+
+// 用量：Google 的每日額度在太平洋時間午夜（台灣下午 3、4 點）重置，所以「今天」用太平洋時間算。
+// Google 沒有提供查剩餘額度的方式，只能自己計次；遇到每日額度用完時記下當時的次數，當作下次的參考上限。
+export const usageDay = (now = new Date()) => now.toLocaleDateString('sv', { timeZone: 'America/Los_Angeles' });
+export function bumpUsage(u, day, hitLimit = false) {
+  const s = u?.day === day ? { ...u } : { day, n: 0, limit: u?.limit ?? null };
+  if (hitLimit) s.limit = s.n;
+  else s.n++;
+  return s;
+}
+export function usageText(u, day) {
+  const n = u?.day === day ? u.n : 0;
+  if (!u?.limit) return `今天已問 AI ${n} 次`;
+  return `今天已問 AI ${n} 次（上次在第 ${u.limit} 次用完每日免費額度${n >= u.limit * 0.8 ? '，快到了' : ''}）`;
+}
+const loadUsage = () => { try { return JSON.parse(localStorage.getItem(AI_USAGE_KEY)); } catch { return null; } };
+function noteUsage(hitLimit = false) {
+  try { localStorage.setItem(AI_USAGE_KEY, JSON.stringify(bumpUsage(loadUsage(), usageDay(), hitLimit))); } catch {}
+  if (aiEls?.usage) aiEls.usage.textContent = usageText(loadUsage(), usageDay());
+}
 
 // 自動挑可用的 Flash 模型（Google 會推出新版本，寫死名稱容易失效），結果存起來，失效時再重新挑
 export function pickAiModel(models) {
@@ -81,9 +102,14 @@ async function callGemini(key, contents, schema, retry = true) {
     const msg = detail?.error?.message ?? '';
     if (res.status === 400 && /api key/i.test(msg)) throw new Error('金鑰無效，請到設定重新貼上');
     if (res.status === 403) throw new Error('這把金鑰沒有權限使用 Gemini API（請確認是在 AI Studio 建立的）');
-    if (res.status === 429) throw new Error('免費額度暫時用完了，等一下再試（每分鐘、每天都有次數上限）');
+    if (res.status === 429) {
+      // 每日額度用完的錯誤訊息會提到 PerDay；其他多半是每分鐘次數上限
+      if (/per\s*day/i.test(msg)) { noteUsage(true); throw new Error('今天的免費額度用完了（台灣時間下午 3、4 點重置）'); }
+      throw new Error('問得太快了（每分鐘有次數上限），等一分鐘再試');
+    }
     throw new Error(`AI 服務錯誤（${res.status}）${msg ? `：${msg.slice(0, 80)}` : ''}`);
   }
+  noteUsage();
   return res.json();
 }
 
@@ -172,7 +198,8 @@ function renderAi(r, embedding) {
   const send = el('button', { type: 'submit', className: 'btn small', textContent: '問' });
   form.append(input, send);
   form.onsubmit = (e) => { e.preventDefault(); followUp(input, send, thread); };
-  parts.push(thread, form, el('small', { textContent: 'AI 判斷，可能出錯，僅供參考；生鮮請以氣味、觸感與標示為準。' }));
+  aiEls.usage = el('small', { className: 'ai-usage', textContent: usageText(loadUsage(), usageDay()) });
+  parts.push(thread, form, el('small', { textContent: 'AI 判斷，可能出錯，僅供參考；生鮮請以氣味、觸感與標示為準。' }), aiEls.usage);
   out.className = `ai-out ${r.verdict}`;
   out.append(...parts);
   out.hidden = false;
@@ -235,7 +262,7 @@ export function initAi(context) {
   $('aiSetupBtn').onclick = () => {
     aiEls.key.value = '';
     aiEls.key.placeholder = getAiKey() ? `已設定（…${getAiKey().slice(-4)}），貼上新的會取代` : '貼上 API 金鑰';
-    aiEls.msg.textContent = '';
+    aiEls.msg.textContent = getAiKey() ? usageText(loadUsage(), usageDay()) : '';
     ctx.closeList();
     aiEls.dialog.showModal();
   };

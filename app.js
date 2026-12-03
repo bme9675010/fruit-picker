@@ -8,8 +8,11 @@ import { FRUITS, VEGETABLES, PROTEINS, GROUPS, TIP_LABELS, QUALITY } from './fru
 import { showPrice } from './price.js';
 import { prefetchOcr, readDate } from './ocr.js';
 import { initAi, setAiHint } from './ai.js';
-import { record, renderHistory, clearHistory } from './history.js';
+import { record, renderHistory, clearHistory, loadHistory, historyCsv } from './history.js';
 import { initBackup, PROTO_MAX } from './backup.js';
+import { initTaught } from './taught.js';
+import { initNotice, afterBackup } from './notice.js';
+import { shareOrDownload } from './files.js';
 
 // 程式庫與 ONNX Runtime 放在這個網站裡（vendor/，見 tools/vendor.mjs），不依賴 jsDelivr；
 // wasm 的快取交給 sw.js，避免同一個檔案在瀏覽器裡存兩份。
@@ -968,12 +971,6 @@ search.addEventListener('keydown', (e) => {
 els.dialog.addEventListener('close', () => {
   const value = els.dialog.returnValue;
   if (fruitById[value]) pin(value, true);
-  if (value === 'reset' && confirm('要清除所有教過的畫面嗎？')) {
-    protos = {};
-    try {
-      Object.keys(localStorage).filter((k) => k.startsWith(PROTO_KEY)).forEach((k) => localStorage.removeItem(k));
-    } catch {}
-  }
   els.dialog.returnValue = '';
 });
 
@@ -986,19 +983,34 @@ function noteItem(id, withQuality = true) {
   record(itemOf(id), { quality: q });
 }
 $('historyOpenBtn').onclick = () => {
+  $('historyMsg').textContent = '';
   renderHistory($('historyList'));
   els.dialog.close();
   $('historyDialog').showModal();
+};
+$('historyExportBtn').onclick = async () => {
+  const list = loadHistory();
+  if (!list.length) { $('historyMsg').textContent = '還沒有紀錄可以匯出'; return; }
+  const how = await shareOrDownload(new Blob([historyCsv(list)], { type: 'text/csv' }), `fruit-picker-history-${new Date().toISOString().slice(0, 10)}.csv`, '挑食材購物紀錄');
+  $('historyMsg').textContent = how === 'cancelled' ? '已取消' : `✅ 已${how === 'shared' ? '分享' : '下載'} ${list.length} 筆紀錄`;
 };
 $('historyClearBtn').onclick = () => {
   if (!confirm('要清除所有購物紀錄嗎？')) return;
   clearHistory();
   renderHistory($('historyList'));
 };
-initBackup({
+const backupCtx = {
   closeList: () => els.dialog.close(),
   onRestored: () => { if (modelId) protos = loadProtos(); },
+  onBackedUp: afterBackup,
+};
+initBackup(backupCtx);
+initTaught({
+  fruitById,
+  closeList: () => els.dialog.close(),
+  onChanged: () => { protos = modelId ? loadProtos() : {}; },
 });
+initNotice({ openBackup: () => backupCtx.openBackup() });
 initAi({
   fruitById,
   current: () => tipsFor,

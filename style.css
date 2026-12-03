@@ -267,3 +267,20 @@ dialog .btn { width: 100%; margin-top: 12px; }
 .history-row { padding: 8px 0; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.5; }
 .history-row small { color: var(--muted); }
 .history-row p { margin: 2px 0 0; color: var(--muted); }
+
+/* 通知列：新版本、備份提醒、加到主畫面 */
+.notice {
+  position: absolute; left: 12px; right: 12px; top: calc(var(--safe-t) + 52px); z-index: 6;
+  padding: 10px 12px; border-radius: 14px; background: var(--panel); border: 1px solid var(--accent);
+  box-shadow: 0 6px 24px rgba(0,0,0,.45); font-size: 14px; line-height: 1.5;
+}
+.notice p { margin: 0 0 8px; }
+.notice-actions { display: flex; gap: 8px; justify-content: flex-end; }
+.notice-actions .btn { width: auto; flex: 0 0 auto; }
+#storageInfo { white-space: pre-line; }
+.backup-drive { margin-top: 6px; }
+.taught-row { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); font-size: 15px; }
+.taught-row span { flex: 1; }
+.taught-row small { color: var(--muted); }
+.taught-row .chip { margin: 0; }
+.ai-usage { display: block; margin-top: 4px; color: var(--muted); }

@@ -2,9 +2,16 @@
 // 同一個檔案也可以寄給開發者改進辨識（tools/train.mjs 讀得懂 format 2）。由 app.js 呼叫 initBackup。
 import { HISTORY_KEY, loadHistory } from './history.js';
 import { AI_KEY, getAiKey } from './ai.js';
+import { shareOrDownload } from './files.js';
 
 const PROTO_KEY = 'fruit-protos:';
 export const PROTO_MAX = 15;
+export const LAST_BACKUP_KEY = 'fp-last-backup'; // { t: 上次備份時間, frames: 當時教過的畫面數 }
+
+// 教過的畫面總數（所有模型取最多的那個，因為同一個畫面兩個模型各存一份）
+export function countFrames(models) {
+  return Math.max(0, ...Object.values(models ?? {}).map((p) => Object.values(p ?? {}).reduce((n, l) => n + (l?.length ?? 0), 0)));
+}
 
 export function buildBackup(includeKey) {
   const models = {};
@@ -54,21 +61,24 @@ export function applyBackup(data) {
   return { frames, history: history.length, aiKey: !!data.aiKey };
 }
 
-// ctx：closeList()、onRestored()、setStatus(text)
+// ctx：closeList()、onRestored()、onBackedUp()；initBackup 會在 ctx 加上 openBackup() 給提醒用
 export function initBackup(ctx) {
   const $ = (id) => document.getElementById(id);
   const dialog = $('backupDialog'), msg = $('backupMsg');
   $('backupOpenBtn').onclick = () => { msg.textContent = ''; ctx.closeList(); dialog.showModal(); };
-  $('backupExportBtn').onclick = () => {
+  ctx.openBackup = () => { msg.textContent = ''; dialog.showModal(); };
+  $('backupExportBtn').onclick = async () => {
     const data = buildBackup($('backupIncludeKey').checked);
-    const frames = Object.values(data.models).reduce((n, p) => n + Object.values(p).reduce((m, l) => m + l.length, 0), 0);
-    const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
-    const a = Object.assign(document.createElement('a'), { href: url, download: `fruit-picker-backup-${new Date().toISOString().slice(0, 10)}.json` });
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10000);
-    msg.textContent = `✅ 已匯出：教過的畫面 ${frames} 個、購物紀錄 ${data.history.length} 筆${data.aiKey ? '、AI 金鑰' : ''}`;
+    const frames = countFrames(data.models);
+    const name = `fruit-picker-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    const how = await shareOrDownload(new Blob([JSON.stringify(data)], { type: 'application/json' }), name, '挑食材備份');
+    if (how === 'cancelled') { msg.textContent = '已取消分享'; return; }
+    try { localStorage.setItem(LAST_BACKUP_KEY, JSON.stringify({ t: Date.now(), frames })); } catch {}
+    const what = `教過的畫面 ${frames} 個、購物紀錄 ${data.history.length} 筆${data.aiKey ? '、AI 金鑰' : ''}`;
+    msg.textContent = how === 'shared'
+      ? `✅ 已分享：${what}。要給每週自動訓練用，請存到 Google Drive 的「挑食材備份」資料夾。`
+      : `✅ 已下載：${what}。要給每週自動訓練用，請上傳到 Google Drive 的「挑食材備份」資料夾。`;
+    ctx.onBackedUp?.();
   };
   $('backupFile').onchange = async (e) => {
     const file = e.target.files[0];

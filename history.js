@@ -34,6 +34,21 @@ export function clearHistory() {
   try { localStorage.removeItem(HISTORY_KEY); } catch {}
 }
 
+// 純函式：匯出成 CSV（Excel、Google 試算表都能開），舊的在前。開頭加 BOM，Excel 才不會把中文變亂碼
+export function historyCsv(list) {
+  const cell = (v) => {
+    let s = String(v ?? '');
+    if (/^[=+\-@]/.test(s)) s = `'${s}`; // 避免被試算表當成公式
+    return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+  };
+  const rows = [['日期', '時間', '品項', '外觀判斷', '批發價', '包裝日期', 'AI 判斷']];
+  for (const r of [...list].sort((a, b) => a.t - b.t)) {
+    const d = new Date(r.t);
+    rows.push([d.toLocaleDateString('sv'), d.toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false }), r.name, r.quality, r.price, r.date, r.ai]);
+  }
+  return `\ufeff${rows.map((row) => row.map(cell).join(',')).join('\r\n')}`;
+}
+
 // 依日期分組顯示
 export function renderHistory(container) {
   const list = loadHistory();
