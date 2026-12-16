@@ -193,6 +193,19 @@ const csv = historyCsv([{ t: Date.UTC(2026, 0, 2, 4), name: '香蕉', price: '�
 const lines = csv.split('\r\n');
 check('CSV：BOM、標題列、舊的在前、逗號與引號跳脫、防公式', csv.startsWith('\ufeff日期,') && lines.length === 3 && lines[1].includes("'=蘋果") && lines[1].includes('"說""好"""') && lines[2].includes('"批發價 45 元, 漲 3%"'), JSON.stringify(lines));
 
+// ---- 2d. 產季判斷 ----
+const seasonWords = app.match(/^const SEASON_WORDS = .*;$/m)[0];
+const inSeason = new Function(`${seasonWords}
+${grab('inSeason')}
+return inSeason;`)();
+const S = [['5–8 月', 6, true], ['5–8 月', 9, false], ['11–3 月', 1, true], ['11–3 月', 4, false], ['全年', 6, false],
+  ['全年（冬季最甜）', 1, true], ['全年（冬季最甜）', 7, false], ['全年（秋冬盛產）', 10, true], ['全年（7–9 月盛產）', 8, true],
+  ['6–8 月、11–1 月', 12, true], ['嫩薑 6–9 月、老薑全年', 3, false], ['全年（進口）', 5, false]];
+const badSeason = S.filter(([t, m, want]) => inSeason(t, m) !== want);
+check('產季判斷', !badSeason.length, badSeason.map(([t, m]) => `${t}@${m}月`).join('、'));
+const { PROTEINS: P2 } = { PROTEINS };
+check('所有產季文字都能解析（不會出錯）', [...FRUITS, ...VEGETABLES, ...P2].every((f) => typeof inSeason(f.season, 1) === 'boolean'));
+
 // ---- 3. Service worker：路由與離線 ----
 const sw = await readFile(root + 'sw.js', 'utf8');
 const store = new Map(); // key: url（忽略 query）
